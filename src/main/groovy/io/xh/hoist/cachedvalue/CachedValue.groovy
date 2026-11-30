@@ -229,7 +229,7 @@ class CachedValue<V> implements LogSupport, AdminStats {
 
                     // Publishing member is null on replay of a message from a departed instance.
                     def member = message.publishingMember,
-                        src = !member ? '[departed]' : member.localMember() ? '[self]' : member.getAttribute('instanceName')
+                        src = member?.localMember() ? '[self]' : member?.getAttribute('instanceName') ?: '[departed]'
                     logTrace("Received msg from $src", message.messageObject.uuid)
                 }
 
