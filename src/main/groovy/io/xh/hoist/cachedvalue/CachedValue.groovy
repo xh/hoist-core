@@ -224,10 +224,13 @@ class CachedValue<V> implements LogSupport, AdminStats {
         ret.addMessageListener(
             new ReliableMessageListener<CachedValueEntry<V>>() {
                 void onMessage(Message<CachedValueEntry<V>> message) {
-                    def member = message.publishingMember,
-                        src = member.localMember() ? '[self]' : member.getAttribute('instanceName')
-                    logTrace("Received msg from $src", message.messageObject.uuid)
+                    // Apply first, so that the diagnostic below can never cause a value to be lost.
                     setInternal(message.messageObject, false)
+
+                    // Publishing member is null on replay of a message from a departed instance.
+                    def member = message.publishingMember,
+                        src = member?.localMember() ? '[self]' : member?.getAttribute('instanceName') ?: '[departed]'
+                    logTrace("Received msg from $src", message.messageObject.uuid)
                 }
 
                 long retrieveInitialSequence() { return 0 }
@@ -237,7 +240,7 @@ class CachedValue<V> implements LogSupport, AdminStats {
                 boolean isLossTolerant() { return true }
 
                 boolean isTerminal(Throwable e) {
-                    svc.logError('Error handling update message', e)
+                    svc.logError("Error handling update message for CachedValue '$name'", e)
                     return false
                 }
             }
