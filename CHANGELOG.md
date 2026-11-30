@@ -13,7 +13,28 @@
   3. Plain ASCII punctuation only. Use " - " for in-sentence breaks, never an em dash.
 -->
 
-## 46.0-SNAPSHOT - unreleased
+## 45.0.1 - 2026-11-30
+
+### 🎁 New Features
+
+* `telemetryPrefix` is no longer added to a name that already starts with it.
+
+### 🐞 Bug Fixes
+
+* Fixed a replicated `CachedValue` dropping a value replayed from an instance that had since left
+the cluster.
+
+### ⚙️ Technical
+
+* Moved changelog entries to fragments. Each pull request adds its entries to a file in
+  `changelog.d/`, and a release assembles them into `CHANGELOG.md` with `bin/changelog release`. See
+  `docs/changelog-format.md`.
+
+### 🤖 AI Docs + Tooling
+
+* Added [`dependency-locking.md`](docs/dependency-locking.md), a guide to Gradle dependency locking
+  for apps. It covers setup and the changes that need new lockfiles, including the ones that build
+  clean on stale locks.
 
 ## 45.0.0 - 2026-11-20
 
