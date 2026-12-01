@@ -190,6 +190,11 @@ class LogbackConfig  {
         logger('org.hibernate', ERROR)
         logger('org.apache.directory.ldap.client.api.LdapNetworkConnection', ERROR)
 
+        // Mina 2.2.10+ logs every socket read/write failure at ERROR, without a stack trace. LDAP
+        // servers often reset the socket after an unbind, so each LdapService query logs a benign
+        // "Connection reset". Real failures still reach callers as LDAP API exceptions.
+        logger('org.apache.mina.core.polling.AbstractPollingIoProcessor', OFF)
+
         // Stifle warning about disabled strong consistency library -- requires 3 node min.
         logger('com.hazelcast.cp.CPSubsystem', ERROR)
 
