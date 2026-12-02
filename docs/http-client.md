@@ -67,6 +67,22 @@ The constructor accepts an optional `CloseableHttpClient`. When omitted, it crea
 client via `HttpClients.createDefault()`. For production use with external APIs, you will typically
 want to configure timeouts, connection pooling, or authentication on a custom `HttpClients` builder.
 
+#### Redacting Request URLs
+
+By default, `JSONClient` reports the full request URL in `ExternalHttpException` messages and in the
+`url.full` attribute of its trace span. Only if an API's URLs must carry sensitive information, such
+as a token or key in the query string, pass `redactUrls: true` so neither one exposes it:
+
+```groovy
+def client = new JSONClient(redactUrls: true)
+```
+
+With it set, the reported URL keeps only the scheme, host, port and path - for example
+`https://api.example.com/v2/data` for `https://api.example.com/v2/data?appid=SECRET`. The query
+string, user info and fragment are dropped. Any copy of the full URL in the error text is replaced
+with the redacted one, and the exception carries no cause. Secrets in the path itself are not
+redacted.
+
 #### Execute Methods
 
 | Method | Return Type | Description |
@@ -269,12 +285,13 @@ without restarting the server.
 
 ### HttpUtils
 
-A small utility class with two static methods:
+A small utility class with three static methods:
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
 | `setResponseCache` | `(HttpServletResponse response, int minutes)` | Sets `Cache-Control` and `Expires` headers. Pass `0` for `no-cache` |
 | `parseHostPort` | `(String str)` | Parses `"host:port"` into `[host, port]` or `"host"` into `[host, null]` |
+| `redactUrl` | `(URI uri)` | Renders a URI without its query string, user info or fragment, for logs and messages. Used by `JSONClient` with `redactUrls` |
 
 #### Usage Examples
 

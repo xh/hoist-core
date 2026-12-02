@@ -26,6 +26,14 @@ class HttpUtils {
         response.setDateHeader('Expires', expiresMs);
     }
 
+    /**
+     * Render a URI for exception messages, logs and trace tags, without the secrets it may carry.
+     * Keeps the scheme, host, port and path, and drops user info, query string and fragment.
+     */
+    static String redactUrl(URI uri) {
+        uri ? new URI(uri.scheme, null, uri.host, uri.port, uri.path, null, null).toString() : null
+    }
+
     static List parseHostPort(String str) {
         if (str.contains(':')) {
             String[] parts = str.split(':')
