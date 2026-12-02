@@ -15,7 +15,6 @@ import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient
 import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse
 import org.apache.hc.client5.http.impl.classic.HttpClients
-import spock.lang.AutoCleanup
 import spock.lang.Shared
 import spock.lang.Specification
 
@@ -25,7 +24,7 @@ import spock.lang.Specification
  */
 class JSONClientSpec extends Specification {
 
-    @Shared @AutoCleanup('stop') HttpServer server
+    @Shared HttpServer server
 
     def setupSpec() {
         server = HttpServer.create(new InetSocketAddress('127.0.0.1', 0), 0)
@@ -35,6 +34,10 @@ class JSONClientSpec extends Specification {
             exchange.responseBody.withStream { it.write(body) }
         }
         server.start()
+    }
+
+    def cleanupSpec() {
+        server?.stop(0)
     }
 
     def 'by default, an error response is reported with its full URL'() {
