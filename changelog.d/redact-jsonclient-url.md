@@ -1,5 +1,5 @@
 ### 🎁 New Features
 
-* Added a `redactUrls` option to `JSONClient`, for clients whose request URLs carry secrets such as
-  API keys. When set, exception messages and the `url.full` trace tag show query parameter names
-  with their values redacted, via the new `HttpUtils.redactUrl()`.
+* Added a `redactUrls` option to `JSONClient`, for the rare API that takes a token or key in the
+  URL. When set, exception messages and the `url.full` trace tag show the URL without its query
+  string, user info or fragment, via the new `HttpUtils.redactUrl()`.

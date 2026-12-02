@@ -20,9 +20,9 @@ import spock.lang.Shared
 import spock.lang.Specification
 
 /**
- * Tests how a failed request reports its URL. With `redactUrls`, it never reports the secrets the
- * URL may carry - apps commonly pass API keys as query parameters, and the exception message and
- * its cause both reach the client.
+ * Tests how a failed request reports its URL. With `redactUrls`, it omits the query string, where
+ * an API may take a token or key, from both the exception message and its cause, as both reach
+ * the client.
  */
 class JSONClientSpec extends Specification {
 
@@ -50,7 +50,7 @@ class JSONClientSpec extends Specification {
         e.message == "Failure calling $url : 404"
     }
 
-    def 'with redactUrls, an error response is reported without the query values of its URL'() {
+    def 'with redactUrls, an error response is reported without the query string of its URL'() {
         given:
         def url = "http://127.0.0.1:${server.address.port}/data?city=Paris&appid=SECRET"
 
@@ -60,11 +60,11 @@ class JSONClientSpec extends Specification {
         then:
         def e = thrown(ExternalHttpException)
         e.statusCode == 404
-        e.message == "Failure calling http://127.0.0.1:${server.address.port}/data?city=***&appid=*** : 404"
+        e.message == "Failure calling http://127.0.0.1:${server.address.port}/data : 404"
         !JSONSerializer.serialize(e).contains('SECRET')
     }
 
-    def 'with redactUrls, a transport error is reported without the query values of its URL'() {
+    def 'with redactUrls, a transport error is reported without the query string of its URL'() {
         given:
         def url = 'http://api.example.com/data?appid=SECRET'
 
@@ -74,9 +74,8 @@ class JSONClientSpec extends Specification {
         then:
         def e = thrown(ExternalHttpException)
         e.statusCode == null
-        e.message == 'Failure calling http://api.example.com/data?appid=*** : ' +
-            'Request to http://api.example.com/data?appid=*** failed'
-        e.cause.message == 'java.io.IOException: Request to http://api.example.com/data?appid=*** failed'
+        e.message == 'Failure calling http://api.example.com/data : Request to http://api.example.com/data failed'
+        e.cause.message == 'java.io.IOException: Request to http://api.example.com/data failed'
         !JSONSerializer.serialize(e).contains('SECRET')
     }
 

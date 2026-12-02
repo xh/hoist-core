@@ -52,8 +52,8 @@ class JSONClient {
     final Long timeoutMs
 
     /**
-     * True to redact query parameter values and user info from request URLs in exceptions and
-     * trace spans, for a client whose URLs carry secrets such as API keys. See
+     * True to report request URLs in exceptions and trace spans without their query string, user
+     * info or fragment. Intended for the rare API that takes a token or key in the URL. See
      * {@link HttpUtils#redactUrl}.
      */
     final boolean redactUrls
@@ -63,7 +63,7 @@ class JSONClient {
      *
      * @param client - a preconfigured HttpClient instance, or omit for a default client.
      * @param timeoutMs - timeout applied to every request, or null to disable.
-     * @param redactUrls - true to redact request URLs in exceptions and trace spans.
+     * @param redactUrls - true to omit query strings from request URLs in exceptions and trace spans.
      */
     @NamedVariant
     JSONClient(
