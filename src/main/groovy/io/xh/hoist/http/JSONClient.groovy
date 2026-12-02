@@ -52,15 +52,28 @@ class JSONClient {
     final Long timeoutMs
 
     /**
+     * True to redact query parameter values and user info from request URLs in exceptions and
+     * trace spans, for a client whose URLs carry secrets such as API keys. See
+     * {@link HttpUtils#redactUrl}.
+     */
+    final boolean redactUrls
+
+    /**
      * Construct this object.
      *
      * @param client - a preconfigured HttpClient instance, or omit for a default client.
      * @param timeoutMs - timeout applied to every request, or null to disable.
+     * @param redactUrls - true to redact request URLs in exceptions and trace spans.
      */
     @NamedVariant
-    JSONClient(CloseableHttpClient client = HttpClients.createDefault(), Long timeoutMs = null) {
+    JSONClient(
+        CloseableHttpClient client = HttpClients.createDefault(),
+        Long timeoutMs = null,
+        boolean redactUrls = false
+    ) {
         this._client = client
         this.timeoutMs = timeoutMs
+        this.redactUrls = redactUrls
     }
 
     //--------------------------------------------------
@@ -160,7 +173,14 @@ class JSONClient {
 
         if (!success) {
             ret?.close()
-            throw new ExternalHttpException("Failure calling ${method.uri} : $statusText", cause, statusCode)
+            String url = displayUrl(method)
+            if (redactUrls) {
+                // A transport error's message can repeat the raw URL.
+                String rawUrl = method.uri.toString()
+                statusText = statusText?.replace(rawUrl, url)
+                cause = redactCause(cause, rawUrl, url)
+            }
+            throw new ExternalHttpException("Failure calling $url : $statusText", cause, statusCode)
         }
 
         return ret
@@ -173,7 +193,7 @@ class JSONClient {
                 kind: CLIENT,
                 tags: [
                     'http.request.method': method.method,
-                    'url.full'           : method.uri,
+                    'url.full'           : displayUrl(method),
                     'server.address'     : method.uri.host,
                     'server.port'        : method.uri.port > 0 ? method.uri.port : null,
                     'xh.source'          : 'hoist'
@@ -185,6 +205,18 @@ class JSONClient {
                 span.setHttpStatusAndErrorStatus(ret.code)
                 ret
             }
+    }
+
+    private String displayUrl(HttpUriRequestBase method) {
+        redactUrls ? HttpUtils.redactUrl(method.uri) : method.uri.toString()
+    }
+
+    // Replace a cause whose message repeats the request URL, as its message reaches clients and logs.
+    private static Throwable redactCause(Throwable cause, String rawUrl, String url) {
+        if (!cause?.message?.contains(rawUrl)) return cause
+        def ret = new RuntimeException("${cause.class.name}: ${cause.message.replace(rawUrl, url)}")
+        ret.stackTrace = cause.stackTrace
+        return ret
     }
 
     // Attempt to parse a reasonable exception from failed response, but never actually throw if not possible.

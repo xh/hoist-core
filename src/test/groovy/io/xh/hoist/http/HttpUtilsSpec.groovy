@@ -87,4 +87,28 @@ class HttpUtilsSpec extends Specification {
         where:
         minutes << [0, -1, 5]
     }
+
+    def 'redactUrl renders #input as #expected'() {
+        expect:
+        HttpUtils.redactUrl(new URI(input)) == expected
+
+        where:
+        input                                                      | expected
+        'https://api.example.com/v2/data?q=Paris&appid=SECRET'     | 'https://api.example.com/v2/data?q=***&appid=***'
+        'https://api.example.com:8443/data?apiKey=SECRET'          | 'https://api.example.com:8443/data?apiKey=***'
+        'https://user:SECRET@api.example.com/data'                 | 'https://api.example.com/data'
+        'https://api.example.com/data?SECRET'                      | 'https://api.example.com/data?***'
+        'https://api.example.com/data?flag&key=SECRET'             | 'https://api.example.com/data?***&key=***'
+        'https://api.example.com/data?key='                        | 'https://api.example.com/data?key=***'
+        'https://api.example.com/data#SECRET'                      | 'https://api.example.com/data'
+        'https://api.example.com/a%20b?q=a%26SECRET'               | 'https://api.example.com/a%20b?q=***'
+        'https://api.example.com/data'                             | 'https://api.example.com/data'
+        'https://api.example.com'                                  | 'https://api.example.com'
+        '/relative/path?key=SECRET'                                | '/relative/path?key=***'
+    }
+
+    def 'redactUrl returns null for null input'() {
+        expect:
+        HttpUtils.redactUrl(null) == null
+    }
 }
