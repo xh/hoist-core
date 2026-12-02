@@ -70,8 +70,8 @@ want to configure timeouts, connection pooling, or authentication on a custom `H
 #### Redacting Request URLs
 
 By default, `JSONClient` reports the full request URL in `ExternalHttpException` messages and in the
-`url.full` attribute of its trace span. For the rare API that takes a token or key in the URL, pass
-`redactUrls: true` so neither one exposes it:
+`url.full` attribute of its trace span. Only if an API's URLs must carry sensitive information, such
+as a token or key in the query string, pass `redactUrls: true` so neither one exposes it:
 
 ```groovy
 def client = new JSONClient(redactUrls: true)
@@ -79,8 +79,9 @@ def client = new JSONClient(redactUrls: true)
 
 With it set, the reported URL keeps only the scheme, host, port and path - for example
 `https://api.example.com/v2/data` for `https://api.example.com/v2/data?appid=SECRET`. The query
-string, user info and fragment are dropped. A transport error whose message repeats the full URL is
-reported with the redacted URL in its place. Secrets in the path itself are not redacted.
+string, user info and fragment are dropped. Any copy of the full URL in the error text is replaced
+with the redacted one, and the exception carries no cause. Secrets in the path itself are not
+redacted.
 
 #### Execute Methods
 

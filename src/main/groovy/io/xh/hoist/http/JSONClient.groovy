@@ -52,9 +52,11 @@ class JSONClient {
     final Long timeoutMs
 
     /**
-     * True to report request URLs in exceptions and trace spans without their query string, user
-     * info or fragment. Intended for the rare API that takes a token or key in the URL. See
-     * {@link HttpUtils#redactUrl}.
+     * True to keep request URLs out of exceptions and trace spans. Set this only for an API whose
+     * URLs must carry sensitive information, such as a token or key in the query string.
+     *
+     * When set, URLs are reported without their query string, user info or fragment (see
+     * {@link HttpUtils#redactUrl}), and a failed request's exception carries no cause.
      */
     final boolean redactUrls
 
@@ -63,7 +65,7 @@ class JSONClient {
      *
      * @param client - a preconfigured HttpClient instance, or omit for a default client.
      * @param timeoutMs - timeout applied to every request, or null to disable.
-     * @param redactUrls - true to omit query strings from URLs in exceptions and trace spans.
+     * @param redactUrls - true only if request URLs carry sensitive information.
      */
     @NamedVariant
     JSONClient(
@@ -175,10 +177,9 @@ class JSONClient {
             ret?.close()
             String url = displayUrl(method)
             if (redactUrls) {
-                // A transport error's message can repeat the raw URL.
-                String rawUrl = method.uri.toString()
-                statusText = statusText?.replace(rawUrl, url)
-                cause = redactCause(cause, rawUrl, url)
+                // Error text can repeat the raw URL - redact it, and drop the cause.
+                statusText = statusText?.replace(method.uri.toString(), url)
+                cause = null
             }
             throw new ExternalHttpException("Failure calling $url : $statusText", cause, statusCode)
         }
@@ -209,14 +210,6 @@ class JSONClient {
 
     private String displayUrl(HttpUriRequestBase method) {
         redactUrls ? HttpUtils.redactUrl(method.uri) : method.uri.toString()
-    }
-
-    // Replace a cause whose message repeats the request URL, as its message reaches clients and logs.
-    private static Throwable redactCause(Throwable cause, String rawUrl, String url) {
-        if (!cause?.message?.contains(rawUrl)) return cause
-        def ret = new RuntimeException("${cause.class.name}: ${cause.message.replace(rawUrl, url)}")
-        ret.stackTrace = cause.stackTrace
-        return ret
     }
 
     // Attempt to parse a reasonable exception from failed response, but never actually throw if not possible.

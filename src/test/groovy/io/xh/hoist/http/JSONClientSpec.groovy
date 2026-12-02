@@ -20,9 +20,8 @@ import spock.lang.Shared
 import spock.lang.Specification
 
 /**
- * Tests how a failed request reports its URL. With `redactUrls`, it omits the query string, where
- * an API may take a token or key, from both the exception message and its cause, as both reach
- * the client.
+ * Tests how a failed request reports its URL. With `redactUrls`, the exception message omits the
+ * query string, where an API may take a token or key, and the exception carries no cause.
  */
 class JSONClientSpec extends Specification {
 
@@ -61,6 +60,7 @@ class JSONClientSpec extends Specification {
         def e = thrown(ExternalHttpException)
         e.statusCode == 404
         e.message == "Failure calling http://127.0.0.1:${server.address.port}/data : 404"
+        e.cause == null
         !JSONSerializer.serialize(e).contains('SECRET')
     }
 
@@ -76,20 +76,8 @@ class JSONClientSpec extends Specification {
         e.statusCode == null
         e.message == 'Failure calling http://api.example.com/data : ' +
             'Request to http://api.example.com/data failed'
-        e.cause.message == 'java.io.IOException: Request to http://api.example.com/data failed'
+        e.cause == null
         !JSONSerializer.serialize(e).contains('SECRET')
-    }
-
-    def 'with redactUrls, a transport error that does not repeat the URL keeps its cause'() {
-        given:
-        def failure = new UnknownHostException('api.example.com')
-
-        when:
-        new UntracedClient(failure).executeAsMap(new HttpGet('http://api.example.com/data?appid=SECRET'))
-
-        then:
-        def e = thrown(ExternalHttpException)
-        e.cause.is(failure)
     }
 
     // Skips the trace span, which needs Hoist's telemetry services, and can fail as a transport error would.
