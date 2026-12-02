@@ -74,7 +74,8 @@ class JSONClientSpec extends Specification {
         then:
         def e = thrown(ExternalHttpException)
         e.statusCode == null
-        e.message == 'Failure calling http://api.example.com/data : Request to http://api.example.com/data failed'
+        e.message == 'Failure calling http://api.example.com/data : ' +
+            'Request to http://api.example.com/data failed'
         e.cause.message == 'java.io.IOException: Request to http://api.example.com/data failed'
         !JSONSerializer.serialize(e).contains('SECRET')
     }

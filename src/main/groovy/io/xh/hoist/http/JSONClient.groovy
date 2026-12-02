@@ -63,7 +63,7 @@ class JSONClient {
      *
      * @param client - a preconfigured HttpClient instance, or omit for a default client.
      * @param timeoutMs - timeout applied to every request, or null to disable.
-     * @param redactUrls - true to omit query strings from request URLs in exceptions and trace spans.
+     * @param redactUrls - true to omit query strings from URLs in exceptions and trace spans.
      */
     @NamedVariant
     JSONClient(
