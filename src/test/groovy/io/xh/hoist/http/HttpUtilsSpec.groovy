@@ -87,4 +87,25 @@ class HttpUtilsSpec extends Specification {
         where:
         minutes << [0, -1, 5]
     }
+
+    def 'redactUrl strips the query string, user info and fragment from #input'() {
+        expect:
+        HttpUtils.redactUrl(new URI(input)) == expected
+
+        where:
+        input                                                  | expected
+        'https://api.example.com/v2/data?q=Paris&appid=SECRET' | 'https://api.example.com/v2/data'
+        'https://api.example.com:8443/data?apiKey=SECRET'      | 'https://api.example.com:8443/data'
+        'https://user:SECRET@api.example.com/data'             | 'https://api.example.com/data'
+        'https://api.example.com/data#SECRET'                  | 'https://api.example.com/data'
+        'https://api.example.com/a%20b?q=SECRET'               | 'https://api.example.com/a%20b'
+        'https://api.example.com/data'                         | 'https://api.example.com/data'
+        'https://api.example.com'                              | 'https://api.example.com'
+        '/relative/path?key=SECRET'                            | '/relative/path'
+    }
+
+    def 'redactUrl returns null for null input'() {
+        expect:
+        HttpUtils.redactUrl(null) == null
+    }
 }

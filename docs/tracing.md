@@ -443,6 +443,8 @@ All outbound HTTP calls via `JSONClient` automatically:
 2. Inject W3C `traceparent` headers onto the outbound request
 - **Attributes:** `http.request.method`, `url.full`, `server.address`, `server.port`,
   `http.response.status_code`, `xh.source=hoist`
+- A client constructed with `redactUrls: true` reports `url.full` without its query string, user
+  info or fragment.
 
 ### Proxy requests (BaseProxyService)
 
