@@ -14,12 +14,16 @@ import groovy.transform.CompileDynamic
 import io.xh.hoist.BaseService
 import io.xh.hoist.exception.NotAuthorizedException
 import io.xh.hoist.user.HoistUser
+import org.springframework.dao.DuplicateKeyException
+
+import java.security.MessageDigest
 
 import static io.xh.hoist.json.JSONParser.parseObject
 import static io.xh.hoist.json.JSONSerializer.serialize
 import static io.xh.hoist.util.Utils.getConfigService
 import static io.xh.hoist.util.Utils.getUserService
 import static java.lang.System.currentTimeMillis
+import static java.nio.charset.StandardCharsets.UTF_8
 
 /**
  * Service to persist and retrieve arbitrary JSON data as `JsonBlob` domain objects - suitable for
@@ -60,7 +64,7 @@ class JsonBlobService extends BaseService implements DataBinder {
 
     @ReadOnly
     JsonBlob find(String type, String name, String owner, String username = username) {
-        def ret = JsonBlob.findByTypeAndNameAndOwnerAndArchivedDate(type, name, owner, 0)
+        def ret = JsonBlob.findByTypeAndNameAndOwnerAndArchivedDate(type, name, owner, 0, [cache: false])
         if (ret) ensureReadable(ret, username)
         return ret
     }
@@ -159,21 +163,25 @@ class JsonBlobService extends BaseService implements DataBinder {
 
     @Transactional
     JsonBlob create(Map data, String username = username) {
-        data = [owner: username, *: data.findAll { it.key in CREATABLE_FIELDS }, lastUpdatedBy: username]
-        ensureWritable(data.type as String, data.owner as String, username)
-
-        if (data.containsKey('value')) data.value = serialize(data.value)
-        if (data.containsKey('meta')) data.meta = serialize(data.meta)
-
-        new JsonBlob(data).save()
+        createInternal(data, username, false)
     }
 
+    /**
+     * Update the user's active blob with the given type and name, or create it if none exists.
+     *
+     * A blob created here gets a token derived from its type, name and owner. Where the database
+     * has its unique index on `token`, two requests cannot both create the blob. The second one
+     * fails with a conflict error instead of leaving a duplicate. Without that index, duplicates
+     * remain possible. This method does not retry. A caller that must survive the race runs it
+     * within {@link io.xh.hoist.util.GormUtils#withWriteConflictRetry}, as
+     * `ViewService.updateState` does.
+     */
     @Transactional
     JsonBlob createOrUpdate(String type, String name, Map data, String username = username) {
         def blob = find(type, name, username, username)
         return blob ?
             updateInternal(blob, data, username) :
-            create([*: data, type: type, name: name], username)
+            createInternal([*: data, type: type, name: name], username, true)
     }
 
     @Transactional
@@ -205,6 +213,44 @@ class JsonBlobService extends BaseService implements DataBinder {
     //-------------------------
     // Implementation
     //-------------------------
+    private JsonBlob createInternal(Map data, String username, boolean keyedToken) {
+        data = [owner: username, *: data.findAll { it.key in CREATABLE_FIELDS }, lastUpdatedBy: username]
+        ensureWritable(data.type as String, data.owner as String, username)
+
+        if (data.containsKey('value')) data.value = serialize(data.value)
+        if (data.containsKey('meta')) data.meta = serialize(data.meta)
+
+        def blob = new JsonBlob(data)
+        if (keyedToken) blob.token = claimKeyedToken(blob.type, blob.name, blob.owner)
+        blob.save()
+    }
+
+    /**
+     * Return the token derived from a blob's type, name and owner, for a new blob to take.
+     *
+     * If an archived or renamed blob holds the token, give that blob a random token. Two requests
+     * that both do this conflict on the holder's version, and two that then insert conflict on
+     * the token index, so the database still picks one winner. If an active blob with the same key
+     * holds the token, another request created it after our lookup - fail so the caller retries.
+     */
+    private String claimKeyedToken(String type, String name, String owner) {
+        // Encode a null owner (a global blob) apart from any owner name.
+        String key = [type, name, owner == null ? '\u0001' : owner].join('\u0000'),
+            ret = MessageDigest.getInstance('SHA-256').digest(key.getBytes(UTF_8)).encodeHex().toString().take(16)
+
+        JsonBlob holder = JsonBlob.findByToken(ret, [cache: false])
+        if (holder) {
+            if (!holder.archivedDate && holder.type == type && holder.name == name && holder.owner == owner) {
+                throw new DuplicateKeyException("JsonBlob '$name' of type '$type' was created by another request")
+            }
+            // Skip validation: only the token changes, and the name check on `JsonBlob` finds
+            // its own row by token, so it would reject this change.
+            holder.token = UUID.randomUUID().toString().substring(0, 8)
+            holder.save(flush: true, validate: false)
+        }
+        return ret
+    }
+
     private JsonBlob updateInternal(JsonBlob blob, Map data, String username) {
         if (data) {
             data = [*: data.findAll { it.key in UPDATABLE_FIELDS }, lastUpdatedBy: username]
