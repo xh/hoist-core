@@ -159,40 +159,18 @@ class HzAdminStats implements AdminStats, LogSupport {
      */
     private Map getHibernateStats(String regionName) {
         try {
-            def sessionFactory = findSessionFactory(regionName)
-            if (!sessionFactory) return null
-
-            def hibStats = sessionFactory.statistics
-            if (!hibStats.statisticsEnabled) return null
-
-            // Timestamps
-            if (regionName == 'default-update-timestamps-region') {
-                return [
-                    timestamps: formatHibernateStats(
-                        hibStats.updateTimestampsCacheHitCount,
-                        hibStats.updateTimestampsCacheMissCount,
-                        hibStats.updateTimestampsCachePutCount
-                    )
-                ]
+            Map<String, List<Long>> totals = [:]
+            getSessionFactories(regionName).each { sessionFactory ->
+                getHibernateCounts(sessionFactory, regionName).each { key, counts ->
+                    def total = totals[key]
+                    totals[key] = total && counts ?
+                        [total, counts].transpose().collect { it.sum() as Long } :
+                        (total ?: counts)
+                }
             }
-
-            // Query Stats
-            if (regionName == 'default-query-results-region') {
-                return [queries: formatHibernateStats(hibStats.getQueryRegionStatistics(regionName))]
-            }
-
-            // Domain Entity
-            String tableName = getEntityTableName(sessionFactory, regionName)
-            if (tableName) {
-                return [
-                    entities: formatHibernateStats(hibStats.getDomainDataRegionStatistics(regionName)),
-                    queries : getQueryStats(hibStats, regionName, tableName)
-                ]
-            }
-
-            // Domain Collection
-            return [collection: formatHibernateStats(hibStats.getDomainDataRegionStatistics(regionName))]
-
+            return totals?.collectEntries { key, counts ->
+                [key, counts ? formatHibernateStats(*counts) : null]
+            } ?: null
         } catch (Exception e) {
             logWarn("Failed to read Hibernate stats for cache '$regionName'", e)
             return null
@@ -200,20 +178,64 @@ class HzAdminStats implements AdminStats, LogSupport {
     }
 
     /**
-     * The session factory that owns a cache region. Each datasource has its own session factory,
-     * but all of them share the Hazelcast instance, so the region may belong to any of them. The
-     * default factory is checked first. Null if no factory owns the region.
+     * Session factories with statistics enabled that own a region - one per datasource. Factories
+     * that share a region name share its Hazelcast cache, so their counts are summed.
      */
-    private SessionFactory findSessionFactory(String regionName) {
-        def ctx = Utils.appContext,
-            factories = [ctx.sessionFactory, *ctx.getBeansOfType(SessionFactory).values()]
-        factories.find { (it as SessionFactoryImplementor).cache.getRegion(regionName) } as SessionFactory
+    private Collection<SessionFactoryImplementor> getSessionFactories(String regionName) {
+        Utils.appContext.getBeansOfType(SessionFactory).values().findAll {
+            it instanceof SessionFactoryImplementor &&
+                it.statistics.statisticsEnabled &&
+                ownsRegion(it, regionName)
+        }
+    }
+
+    /** True if a session factory owns a region. `getRegion()` omits the timestamps region. */
+    private boolean ownsRegion(SessionFactoryImplementor sessionFactory, String regionName) {
+        def cache = sessionFactory.cache
+        cache.getRegion(regionName) || cache.timestampsCache?.region?.name == regionName
+    }
+
+    /** `[hits, misses, puts]` for a region from one session factory, keyed as getHibernateStats. */
+    private Map<String, List<Long>> getHibernateCounts(
+        SessionFactoryImplementor sessionFactory,
+        String regionName
+    ) {
+        def hibStats = sessionFactory.statistics
+
+        // Timestamps
+        if (regionName == 'default-update-timestamps-region') {
+            return [
+                timestamps: [
+                    hibStats.updateTimestampsCacheHitCount,
+                    hibStats.updateTimestampsCacheMissCount,
+                    hibStats.updateTimestampsCachePutCount
+                ]
+            ]
+        }
+
+        // Query Stats
+        if (regionName == 'default-query-results-region') {
+            return [queries: toCounts(hibStats.getQueryRegionStatistics(regionName))]
+        }
+
+        // Domain Entity
+        def regionCounts = toCounts(hibStats.getDomainDataRegionStatistics(regionName)),
+            tableName = getEntityTableName(sessionFactory, regionName)
+        if (tableName) {
+            return [
+                entities: regionCounts,
+                queries : getQueryCounts(hibStats, regionName, tableName)
+            ]
+        }
+
+        // Domain Collection
+        return [collection: regionCounts]
     }
 
     /** Table name for an entity region, or null for a collection region. */
-    private String getEntityTableName(SessionFactory sessionFactory, String regionName) {
+    private String getEntityTableName(SessionFactoryImplementor sessionFactory, String regionName) {
         try {
-            def persister = (sessionFactory as SessionFactoryImplementor).metamodel.entityPersister(regionName)
+            def persister = sessionFactory.metamodel.entityPersister(regionName)
             return (persister as AbstractEntityPersister).tableName
         } catch (Exception ignored) {
             return null
@@ -226,7 +248,7 @@ class HzAdminStats implements AdminStats, LogSupport {
      * queries by their HQL, so a query is matched on either the table name or the entity name.
      * Null for entities with no query cache activity.
      */
-    private Map getQueryStats(Statistics hibStats, String entityName, String tableName) {
+    private List<Long> getQueryCounts(Statistics hibStats, String entityName, String tableName) {
         Pattern tablePattern = Pattern.compile(/\b(from|join)\s+${Pattern.quote(tableName)}\b/, Pattern.CASE_INSENSITIVE)
         long hits = 0, misses = 0, puts = 0
         hibStats.queries.each { String query ->
@@ -236,11 +258,11 @@ class HzAdminStats implements AdminStats, LogSupport {
             misses += stats.cacheMissCount
             puts += stats.cachePutCount
         }
-        return (hits || misses || puts) ? formatHibernateStats(hits, misses, puts) : null
+        return (hits || misses || puts) ? [hits, misses, puts] : null
     }
 
-    private Map formatHibernateStats(CacheRegionStatistics stats) {
-        stats ? formatHibernateStats(stats.hitCount, stats.missCount, stats.putCount) : null
+    private List<Long> toCounts(CacheRegionStatistics stats) {
+        stats ? [stats.hitCount, stats.missCount, stats.putCount] : null
     }
 
     private Map formatHibernateStats(long hits, long misses, long puts) {
