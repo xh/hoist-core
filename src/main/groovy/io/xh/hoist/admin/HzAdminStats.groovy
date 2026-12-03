@@ -158,12 +158,13 @@ class HzAdminStats implements AdminStats, LogSupport {
      * visible in aggregate.
      */
     private Map getHibernateStats(String regionName) {
-        def sessionFactory = Utils.appContext.sessionFactory as SessionFactory,
-            hibStats = sessionFactory.statistics
-
-        if (!hibStats.statisticsEnabled) return null
-
         try {
+            def sessionFactory = findSessionFactory(regionName)
+            if (!sessionFactory) return null
+
+            def hibStats = sessionFactory.statistics
+            if (!hibStats.statisticsEnabled) return null
+
             // Timestamps
             if (regionName == 'default-update-timestamps-region') {
                 return [
@@ -196,6 +197,17 @@ class HzAdminStats implements AdminStats, LogSupport {
             logWarn("Failed to read Hibernate stats for cache '$regionName'", e)
             return null
         }
+    }
+
+    /**
+     * The session factory that owns a cache region. Each datasource has its own session factory,
+     * but all of them share the Hazelcast instance, so the region may belong to any of them. The
+     * default factory is checked first. Null if no factory owns the region.
+     */
+    private SessionFactory findSessionFactory(String regionName) {
+        def ctx = Utils.appContext,
+            factories = [ctx.sessionFactory, *ctx.getBeansOfType(SessionFactory).values()]
+        factories.find { (it as SessionFactoryImplementor).cache.getRegion(regionName) } as SessionFactory
     }
 
     /** Table name for an entity region, or null for a collection region. */
