@@ -15,6 +15,22 @@
 
 ## 46.0-SNAPSHOT - unreleased
 
+## 45.1.0 - 2026-12-08
+
+### 🎁 New Features
+
+* Added a `redactUrls` option to `JSONClient`, only for APIs whose URLs must carry sensitive
+  information such as a token or key. When set, exception messages and the `url.full` trace tag
+  show the URL without its query string, user info or fragment, via the new
+  `HttpUtils.redactUrl()`, and exceptions carry no cause.
+
+### 🐞 Bug Fixes
+
+* Fixed spurious `HzAdminStats` warnings and missing Hibernate stats for cache regions on secondary
+  datasources.
+* Silenced ERROR logging from mina-core 2.2.10+ for socket resets, which logged a benign `Connection
+  reset` message on most uncached `LdapService` queries.
+
 ## 45.0.1 - 2026-11-30
 
 ### 🎁 New Features
