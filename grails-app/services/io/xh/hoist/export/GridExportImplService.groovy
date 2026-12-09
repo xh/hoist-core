@@ -8,6 +8,7 @@
 package io.xh.hoist.export
 
 import io.xh.hoist.BaseService
+import io.xh.hoist.exception.RoutineRuntimeException
 import org.apache.poi.ss.usermodel.Row
 import org.apache.poi.ss.usermodel.Cell
 import org.apache.poi.ss.usermodel.Sheet
@@ -15,6 +16,7 @@ import org.apache.poi.ss.usermodel.FillPatternType
 import org.apache.poi.ss.usermodel.VerticalAlignment
 import org.apache.poi.ss.util.AreaReference
 import org.apache.poi.ss.util.CellReference
+import org.apache.poi.ss.util.WorkbookUtil
 import org.apache.poi.ss.SpreadsheetVersion
 import org.apache.poi.xssf.usermodel.DefaultIndexedColorMap
 import org.apache.poi.xssf.usermodel.XSSFCellStyle
@@ -33,9 +35,10 @@ import java.time.LocalDate
  *
  * Uses the following properties from `xhExportConfig`:
  *
- *      `streamingCellThreshold`:   Maximum cell count to export to Excel as fully formatted table. Exports with cell
- *                                  counts that exceed this value this will use Apache POI's streaming API, which frees
- *                                  up heap space at the expenses of removing the table formatting.
+ *      `streamingCellThreshold`:   Maximum cell count of one sheet to export to Excel as a fully formatted table. A
+ *                                  sheet whose cell count exceeds this value uses Apache POI's streaming API, which
+ *                                  frees up heap space but removes the sheet's table formatting. In a workbook, each
+ *                                  sheet is checked on its own.
  *                                  See https://poi.apache.org/components/spreadsheet/how-to.html#sxssf
  */
 class GridExportImplService extends BaseService {
@@ -56,9 +59,30 @@ class GridExportImplService extends BaseService {
     }
 
     /**
-     * Return map suitable for rendering file with grails controller render() method
+     * Return map suitable for rendering file with grails controller render() method.
+     *
+     * Accepts one grid's export as top-level `type`, `meta` and `rows`, or a multi-sheet Excel
+     * workbook as `sheets` - see {@link #renderWorkbook}.
      */
     Map getBytesForRender(Map params) {
+        List<Map> sheets = params.sheets as List<Map>
+        if (sheets != null) {
+            return withDebug([
+                _msg: 'Generating Workbook Export',
+                _filename: params.filename,
+                sheets: sheets.size(),
+                rows: sheets.sum(0) { (it.rows as List)?.size() ?: 0 }
+            ]) {
+                byte[] file = renderWorkbook(sheets)
+                if (file == null) throw new RoutineRuntimeException('No data found to export.')
+                return [
+                    file       : file,
+                    contentType: getContentType('excel'),
+                    fileName   : getFileName(params.filename as String, 'excel')
+                ]
+            }
+        }
+
         withDebug([
             _msg: 'Generating Export',
             _filename: params.filename,
@@ -71,11 +95,65 @@ class GridExportImplService extends BaseService {
                     fileName   : getFileName(params.filename, params.type)
             ]
 
-            lastExportDate = new Date()
-            exportCount++;
+            noteExport()
             return ret
-
         }
+    }
+
+    /**
+     * Render sheets to the bytes of one Excel workbook, one sheet per entry, in the order given.
+     *
+     * Each sheet is rendered exactly as a single-grid Excel export of the same data. Server-side
+     * callers, such as a job that emails a report, can use this with no HTTP request involved.
+     *
+     * Each sheet is a map in the format that hoist-react's `GridExportService.getExportSheet()`
+     * builds, and that its `ExportSheet` type documents:
+     *
+     *      `name`:     Sheet name. Made safe for Excel (at most 31 characters, none of `[]:*?/\`)
+     *                  and unique within the workbook, ignoring case, with a ` (2)` style suffix. A
+     *                  blank name becomes `Sheet N`, from the sheet's position.
+     *      `type`:     `excel` or `excelTable`. Any other type, such as `csv`, is rejected.
+     *      `report`:   Optional label for the report the sheet belongs to. Sheets of one report
+     *                  share a tab colour, and each report gets a different one, in order of first
+     *                  appearance. Sheets with no report keep the default tab colour.
+     *      `meta`:     One map per column: `field`, `type` (a hoist-react `FieldType`), `format`
+     *                  (an Excel number format) and `width` (in Excel units, or null to size the
+     *                  column to fit).
+     *      `rows`:     Maps of `data`, one value per column, and `depth`. The first row holds the
+     *                  column headers at depth 0. Summary rows follow at depth 0, then records at
+     *                  their tree depth plus one, which sets their outline level. Values are
+     *                  strings, with dates as `yyyy-MM-dd HH:mm:ss`. A value may instead be a map of
+     *                  `value` with its own `format` and `type`.
+     *
+     * A sheet with no data rows is skipped. A sheet whose cell count exceeds
+     * `xhExportConfig.streamingCellThreshold` is written with POI's streaming API, which drops its
+     * table, styling and column sizing. The other sheets keep theirs.
+     *
+     * @param sheets the sheets to render
+     * @return the workbook's bytes, or null if no sheet has data rows.
+     */
+    byte[] renderWorkbook(List<Map> sheets) {
+        def badType = sheets.find { !(it.type in ['excel', 'excelTable']) }
+        if (badType) throw new RoutineRuntimeException("Workbook sheet type not supported: ${badType.type}")
+
+        sheets = sheets.findAll { it.meta && (it.rows as List)?.size() > 1 }
+        if (!sheets) return null
+
+        def names = uniqueSheetNames(sheets.collect { it.name as String }),
+            tabColors = tabColorsByReport(sheets)
+
+        def ret = renderExcelWorkbook(
+            sheets.withIndex().collect { Map sheet, int i ->
+                sheet + [
+                    name     : names[i],
+                    tableName: "ExportTable${i + 1}".toString(),
+                    tableId  : i + 1,
+                    tabColor : tabColors[sheet.report]
+                ]
+            }
+        )
+        noteExport()
+        return ret
     }
 
 
@@ -86,13 +164,25 @@ class GridExportImplService extends BaseService {
     private final static def FieldType = [AUTO: 'auto', BOOL: 'bool', DATE: 'date', INT: 'int', LOCAL_DATE: 'localDate', NUMBER: 'number', STRING: 'string'].asImmutable()
     // ExcelFormat from ExcelFormat.js in Hoist-React
     private final static def ExcelFormat = [LONG_TEXT: 'Text'].asImmutable()
+    private final static int MAX_SHEET_NAME_LENGTH = 31
+    // Tab colours for workbook sheets, one per report. Reports past the last colour reuse them.
+    private final static List<Color> TAB_COLORS = [
+        new Color(68, 114, 196),    // blue
+        new Color(237, 125, 49),    // orange
+        new Color(112, 173, 71),    // green
+        new Color(255, 192, 0),     // gold
+        new Color(112, 48, 160),    // purple
+        new Color(91, 155, 213),    // light blue
+        new Color(165, 165, 165),   // grey
+        new Color(158, 72, 14)      // brown
+    ].asImmutable()
 
     private byte[] getFileData(String type, List rows, List meta) {
         switch(type) {
-            case 'excel':
-                return renderExcelFile(rows, meta, false)
-            case 'excelTable':
-                return renderExcelFile(rows, meta, true)
+            case ['excel', 'excelTable']:
+                return renderExcelWorkbook([
+                    [name: 'Export', type: type, meta: meta, rows: rows, tableName: 'ExportTable', tableId: 1L]
+                ])
             case 'csv':
                 return renderCSVFile(rows)
             default:
@@ -126,32 +216,58 @@ class GridExportImplService extends BaseService {
         return filename.endsWith(extension) ? filename : "${filename}${extension}"
     }
 
-    private byte[] renderExcelFile(List rows, List meta, Boolean asTable) {
-        def tableRows = rows.size()
-        def tableColumns = rows[0]['data'].size()
-        def tableCells = tableRows * tableColumns
-        def useStreamingAPI = tableCells > config.streamingCellThreshold
-        def maxDepth = rows.collect{it.depth}.max()
-        def grouped = maxDepth > 0
-        def wb
-
-        if (useStreamingAPI) {
-            wb = new SXSSFWorkbook(100)
-            asTable = false
-        } else {
-            wb = new XSSFWorkbook()
+    // Render sheets, each a map of `name`, `type`, `meta`, `rows`, `tableName`, `tableId` and
+    // `tabColor`, to one workbook. Sheets over the streaming threshold are written last, through an
+    // SXSSFWorkbook that wraps the finished formatted sheets, then all sheets are put back in order.
+    private byte[] renderExcelWorkbook(List<Map> sheets) {
+        def threshold = config.streamingCellThreshold
+        def (streamed, formatted) = sheets.split { Map it ->
+            (it.rows as List).size() * (it.rows[0].data as List).size() > threshold
         }
 
-        Sheet sheet = wb.createSheet('Export')
+        XSSFWorkbook xssfWb = new XSSFWorkbook()
+        formatted.each { Map it -> renderSheet(xssfWb, xssfWb.createSheet(it.name as String), it, false) }
+
+        def wb = streamed ? new SXSSFWorkbook(xssfWb, 100) : xssfWb
+        streamed.each { Map it -> renderSheet(wb, wb.createSheet(it.name as String), it, true) }
+
+        sheets.eachWithIndex { Map it, int i ->
+            wb.setSheetOrder(it.name as String, i)
+            if (it.tabColor) {
+                xssfWb.getSheet(it.name as String).setTabColor(new XSSFColor(it.tabColor as Color, new DefaultIndexedColorMap()))
+            }
+        }
+
+        // Get byte array
+        ByteArrayOutputStream outputStream = new ByteArrayOutputStream()
+        try {
+            wb.write(outputStream)
+        } finally {
+            wb.close()
+            if (streamed) wb.dispose()
+        }
+        outputStream.close()
+        return outputStream.toByteArray()
+    }
+
+    private void renderSheet(wb, Sheet sheet, Map spec, boolean useStreamingAPI) {
+        List rows = spec.rows as List,
+            meta = spec.meta as List
+        def tableRows = rows.size()
+        def tableColumns = rows[0]['data'].size()
+        def asTable = spec.type == 'excelTable' && !useStreamingAPI
+        def maxDepth = rows.collect{it.depth}.max()
+        def grouped = maxDepth > 0
+
         if (asTable) {
             // Create table
             XSSFTable xssfTable = sheet.createTable()
             AreaReference tableRange = new AreaReference(new CellReference(0, 0), new CellReference(Math.max(1, tableRows - 1), tableColumns - 1), SpreadsheetVersion.EXCEL2007)
             CTTable table = xssfTable.getCTTable()
             table.setRef(tableRange.formatAsString())
-            table.setDisplayName('ExportTable')
-            table.setName('ExportTable')
-            table.setId(1L)
+            table.setDisplayName(spec.tableName as String)
+            table.setName(spec.tableName as String)
+            table.setId(spec.tableId as Long)
 
             // Style table
             CTTableStyleInfo tableStyle = table.addNewTableStyleInfo()
@@ -307,17 +423,32 @@ class GridExportImplService extends BaseService {
 
         // Freeze top row
         sheet.createFreezePane(0, 1)
+    }
 
-        // Get byte array
-        ByteArrayOutputStream outputStream = new ByteArrayOutputStream()
-        try {
-            wb.write(outputStream)
-        } finally {
-            wb.close()
-            if (useStreamingAPI) wb.dispose()
+    // Sheet names that Excel accepts, unique ignoring case. A blank name becomes `Sheet N`.
+    private List<String> uniqueSheetNames(List<String> names) {
+        Set<String> used = []
+        names.withIndex().collect { String name, int i ->
+            def base = WorkbookUtil.createSafeSheetName(name?.trim() ?: "Sheet ${i + 1}"),
+                ret = base
+            for (int n = 2; used.contains(ret.toLowerCase()); n++) {
+                def suffix = " (${n})"
+                ret = base.take(MAX_SHEET_NAME_LENGTH - suffix.length()) + suffix
+            }
+            used << ret.toLowerCase()
+            return ret
         }
-        outputStream.close()
-        return outputStream.toByteArray()
+    }
+
+    // One tab colour per distinct `report`, in order of first appearance.
+    private Map<String, Color> tabColorsByReport(List<Map> sheets) {
+        List reports = sheets.collect { it.report }.findAll().unique()
+        reports.withIndex().collectEntries { report, int i -> [report, TAB_COLORS[i % TAB_COLORS.size()]] }
+    }
+
+    private void noteExport() {
+        lastExportDate = new Date()
+        exportCount++
     }
 
     private XSSFCellStyle registerCellStyleForFormat(wb, format, colorGroup) {
