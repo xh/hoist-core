@@ -222,6 +222,23 @@ class GridExportImplServiceSpec extends Specification implements ServiceUnitTest
         tabColor('Notes') == null
     }
 
+    def 'reports are matched after trimming, for both tab colour and name'() {
+        when:
+        def wb = workbookOf(service.renderWorkbook([
+            sheetSpec('Positions') + [report: 'Daily'],
+            sheetSpec('Trades') + [report: 'Daily '],
+            sheetSpec('Risk') + [report: 'Weekly'],
+            sheetSpec('Notes') + [report: '  ']
+        ]))
+        def tabColor = { String name -> wb.getSheet(name).CTWorksheet.sheetPr?.tabColor?.rgb?.encodeHex()?.toString() }
+
+        then:
+        sheetNames(wb) == ['Daily - Positions', 'Daily - Trades', 'Weekly - Risk', 'Notes']
+        tabColor('Daily - Positions') == tabColor('Daily - Trades')
+        tabColor('Weekly - Risk') != tabColor('Daily - Positions')
+        tabColor('Notes') == null
+    }
+
     def 'sheet names carry their report only when the workbook holds more than one report'() {
         expect: 'one report - the file name already says which'
         sheetNames(workbookOf(service.renderWorkbook([
@@ -286,8 +303,11 @@ class GridExportImplServiceSpec extends Specification implements ServiceUnitTest
         when:
         def wb = workbookOf(service.renderWorkbook([big, sheetSpec('Small')]))
 
-        then: 'sheets keep the order given'
+        then: 'sheets keep the order given, and the workbook opens on the first'
         sheetNames(wb) == ['Big', 'Small']
+        wb.activeSheetIndex == 0
+        wb.getSheetAt(0).selected
+        !wb.getSheetAt(1).selected
 
         and: 'the big sheet streams, without a table, and keeps its values'
         wb.getSheet('Big').tables.isEmpty()
@@ -298,6 +318,26 @@ class GridExportImplServiceSpec extends Specification implements ServiceUnitTest
         wb.getSheet('Small').tables*.name == ['ExportTable2']
         wb.getSheet('Small').getRow(1).getCell(1).cellStyle.dataFormatString == '#,##0'
         wb.getSheet('Small').getRow(2).CTRow.outlineLevel == 2
+    }
+
+    def 'formatted sheets share the streaming threshold as one budget, in order'() {
+        given: 'each sheet has 8 cells, under the threshold on its own'
+        testConfigService.set('xhExportConfig', [streamingCellThreshold: 10])
+
+        when:
+        def wb = workbookOf(service.renderWorkbook([sheetSpec('First'), sheetSpec('Second')]))
+
+        then: 'the first sheet fits and keeps its table, the second does not fit and streams'
+        wb.getSheet('First').tables*.name == ['ExportTable1']
+        wb.getSheet('Second').tables.isEmpty()
+        wb.getSheet('Second').getRow(1).getCell(1).numericCellValue == 10d
+        sheetNames(wb) == ['First', 'Second']
+    }
+
+    def 'null entries are skipped, and null input renders nothing'() {
+        expect:
+        sheetNames(workbookOf(service.renderWorkbook([null, sheetSpec('Positions')]))) == ['Positions']
+        service.renderWorkbook(null) == null
     }
 
     def 'tree records are outlined from their depth: roots at level 1, children at level 2'() {

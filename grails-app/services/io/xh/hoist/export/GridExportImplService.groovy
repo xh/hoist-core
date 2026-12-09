@@ -35,10 +35,10 @@ import java.time.LocalDate
  *
  * Uses the following properties from `xhExportConfig`:
  *
- *      `streamingCellThreshold`:   Maximum cell count of one sheet to export to Excel as a fully formatted table. A
- *                                  sheet whose cell count exceeds this value uses Apache POI's streaming API, which
- *                                  frees up heap space but removes the sheet's table formatting. In a workbook, each
- *                                  sheet is checked on its own.
+ *      `streamingCellThreshold`:   Maximum cell count to export to Excel as fully formatted tables. Cells beyond it
+ *                                  use Apache POI's streaming API, which frees up heap space but drops the table,
+ *                                  outline and column sizing. In a workbook, sheets stay formatted in order while
+ *                                  their combined cell count fits, and each sheet that does not fit is streamed.
  *                                  See https://poi.apache.org/components/spreadsheet/how-to.html#sxssf
  */
 class GridExportImplService extends BaseService {
@@ -71,7 +71,7 @@ class GridExportImplService extends BaseService {
                 _msg: 'Generating Workbook Export',
                 _filename: params.filename,
                 sheets: sheets.size(),
-                rows: sheets.sum(0) { (it.rows as List)?.size() ?: 0 }
+                rows: sheets.sum(0) { (it?.rows as List)?.size() ?: 0 }
             ]) {
                 byte[] file = renderWorkbook(sheets)
                 if (file == null) throw new RoutineRuntimeException('No data found to export.')
@@ -111,7 +111,7 @@ class GridExportImplService extends BaseService {
      *
      *      `name`:     Sheet name. Made safe for Excel (at most 31 characters, none of `[]:*?/\`)
      *                  and unique within the workbook, ignoring case, with a ` (2)` style suffix. A
-     *                  blank name becomes `Sheet N`, from the sheet's position.
+     *                  blank name becomes `Sheet N`, from its position in the workbook.
      *      `type`:     `excel` or `excelTable`. Any other type, such as `csv`, is rejected.
      *      `report`:   Optional label for the report the sheet belongs to. Sheets of one report
      *                  share a tab colour, and each report gets a different one, in order of first
@@ -128,14 +128,16 @@ class GridExportImplService extends BaseService {
      *                  strings, with dates as `yyyy-MM-dd HH:mm:ss`. A value may instead be a map of
      *                  `value` with its own `format` and `type`.
      *
-     * A sheet with no data rows is skipped. A sheet whose cell count exceeds
-     * `xhExportConfig.streamingCellThreshold` is written with POI's streaming API, which drops its
-     * table, styling and column sizing. The other sheets keep theirs.
+     * Null entries and sheets with no data rows are skipped. Sheets are formatted in order while
+     * their combined cell count fits within `xhExportConfig.streamingCellThreshold`. Each sheet that
+     * does not fit is written with POI's streaming API, which keeps its number formats and group
+     * fills but drops its table, outline and column sizing.
      *
      * @param sheets the sheets to render
      * @return the workbook's bytes, or null if no sheet has data rows.
      */
     byte[] renderWorkbook(List<Map> sheets) {
+        sheets = sheets?.findAll() ?: []
         def badType = sheets.find { !(it.type in ['excel', 'excelTable']) }
         if (badType) throw new RoutineRuntimeException("Workbook sheet type not supported: ${badType.type}")
 
@@ -151,7 +153,7 @@ class GridExportImplService extends BaseService {
                     name     : names[i],
                     tableName: "ExportTable${i + 1}".toString(),
                     tableId  : i + 1,
-                    tabColor : tabColors[sheet.report]
+                    tabColor : tabColors[reportOf(sheet)]
                 ]
             }
         )
@@ -222,12 +224,18 @@ class GridExportImplService extends BaseService {
     }
 
     // Render sheets, each a map of `name`, `type`, `meta`, `rows`, `tableName`, `tableId` and
-    // `tabColor`, to one workbook. Sheets over the streaming threshold are written last, through an
-    // SXSSFWorkbook that wraps the finished formatted sheets, then all sheets are put back in order.
+    // `tabColor`, to one workbook. Sheets stay formatted in order while their combined cell count
+    // fits within the streaming threshold, so formatted cells in memory never exceed it. Sheets that
+    // do not fit are written last, through an SXSSFWorkbook that wraps the finished formatted sheets,
+    // then all sheets are put back in order.
     private byte[] renderExcelWorkbook(List<Map> sheets) {
-        def threshold = config.streamingCellThreshold
+        long threshold = config.streamingCellThreshold,
+            formattedCells = 0
         def (streamed, formatted) = sheets.split { Map it ->
-            (it.rows as List).size() * (it.rows[0].data as List).size() > threshold
+            long cells = (it.rows as List).size() * (it.rows[0].data as List).size()
+            if (formattedCells + cells > threshold) return true
+            formattedCells += cells
+            return false
         }
 
         XSSFWorkbook xssfWb = new XSSFWorkbook()
@@ -241,6 +249,11 @@ class GridExportImplService extends BaseService {
             if (it.tabColor) {
                 xssfWb.getSheet(it.name as String).setTabColor(new XSSFColor(it.tabColor as Color, new DefaultIndexedColorMap()))
             }
+        }
+        // Formatted sheets were created first, so one of them may be active after the reorder.
+        if (streamed && formatted) {
+            wb.setActiveSheet(0)
+            wb.setSelectedTab(0)
         }
 
         // Get byte array
@@ -433,11 +446,11 @@ class GridExportImplService extends BaseService {
     // Sheet names that Excel accepts, unique ignoring case. A blank name becomes `Sheet N`. In a
     // workbook with more than one report, each sheet of a report is named `Report - Name`.
     private List<String> uniqueSheetNames(List<Map> sheets) {
-        boolean multiReport = sheets.collect { (it.report as String)?.trim() }.findAll().unique().size() > 1
+        boolean multiReport = sheets.collect { reportOf(it) }.findAll().unique().size() > 1
         Set<String> used = []
         sheets.withIndex().collect { Map sheet, int i ->
             String name = (sheet.name as String)?.trim() ?: "Sheet ${i + 1}",
-                report = (sheet.report as String)?.trim()
+                report = reportOf(sheet)
             if (multiReport && report) name = withReportPrefix(report, name)
 
             def base = WorkbookUtil.createSafeSheetName(name),
@@ -464,8 +477,13 @@ class GridExportImplService extends BaseService {
 
     // One tab colour per distinct `report`, in order of first appearance.
     private Map<String, Color> tabColorsByReport(List<Map> sheets) {
-        List reports = sheets.collect { it.report }.findAll().unique()
+        List reports = sheets.collect { reportOf(it) }.findAll().unique()
         reports.withIndex().collectEntries { report, int i -> [report, TAB_COLORS[i % TAB_COLORS.size()]] }
+    }
+
+    // A sheet's report, trimmed, or null if blank.
+    private String reportOf(Map sheet) {
+        (sheet.report as String)?.trim() ?: null
     }
 
     private void noteExport() {
