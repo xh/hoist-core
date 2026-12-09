@@ -334,6 +334,20 @@ class GridExportImplServiceSpec extends Specification implements ServiceUnitTest
         sheetNames(wb) == ['First', 'Second']
     }
 
+    def 'a null streaming threshold streams every sheet, as it did before workbooks'() {
+        given:
+        testConfigService.set('xhExportConfig', [streamingCellThreshold: null])
+
+        when:
+        def single = sheetOf(service.getBytesForRender(type: 'excelTable', filename: 'r', rows: ROWS, meta: META).file)
+        def wb = workbookOf(service.renderWorkbook([sheetSpec('First'), sheetSpec('Second')]))
+
+        then:
+        single.tables.isEmpty()
+        wb.getSheet('First').tables.isEmpty()
+        wb.getSheet('Second').tables.isEmpty()
+    }
+
     def 'null entries are skipped, and null input renders nothing'() {
         expect:
         sheetNames(workbookOf(service.renderWorkbook([null, sheetSpec('Positions')]))) == ['Positions']

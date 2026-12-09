@@ -229,8 +229,9 @@ class GridExportImplService extends BaseService {
     // do not fit are written last, through an SXSSFWorkbook that wraps the finished formatted sheets,
     // then all sheets are put back in order.
     private byte[] renderExcelWorkbook(List<Map> sheets) {
-        long threshold = config.streamingCellThreshold,
-            formattedCells = 0
+        // Nullable, as before: a null threshold compares below any count, so every sheet streams.
+        Long threshold = config.streamingCellThreshold
+        long formattedCells = 0
         def (streamed, formatted) = sheets.split { Map it ->
             long cells = (it.rows as List).size() * (it.rows[0].data as List).size()
             if (formattedCells + cells > threshold) return true
