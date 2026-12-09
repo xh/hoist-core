@@ -115,7 +115,10 @@ class GridExportImplService extends BaseService {
      *      `type`:     `excel` or `excelTable`. Any other type, such as `csv`, is rejected.
      *      `report`:   Optional label for the report the sheet belongs to. Sheets of one report
      *                  share a tab colour, and each report gets a different one, in order of first
-     *                  appearance. Sheets with no report keep the default tab colour.
+     *                  appearance. Sheets with no report keep the default tab colour. If the
+     *                  workbook holds more than one report, each sheet of a report is named
+     *                  `Report - Name`. A long report is shortened first, so the name stays whole
+     *                  where it can.
      *      `meta`:     One map per column: `field`, `type` (a hoist-react `FieldType`), `format`
      *                  (an Excel number format) and `width` (in Excel units, or null to size the
      *                  column to fit).
@@ -139,7 +142,7 @@ class GridExportImplService extends BaseService {
         sheets = sheets.findAll { it.meta && (it.rows as List)?.size() > 1 }
         if (!sheets) return null
 
-        def names = uniqueSheetNames(sheets.collect { it.name as String }),
+        def names = uniqueSheetNames(sheets),
             tabColors = tabColorsByReport(sheets)
 
         def ret = renderExcelWorkbook(
@@ -165,6 +168,8 @@ class GridExportImplService extends BaseService {
     // ExcelFormat from ExcelFormat.js in Hoist-React
     private final static def ExcelFormat = [LONG_TEXT: 'Text'].asImmutable()
     private final static int MAX_SHEET_NAME_LENGTH = 31
+    private final static int MIN_REPORT_PREFIX_LENGTH = 8
+    private final static String REPORT_SEPARATOR = ' - '
     // Tab colours for workbook sheets, one per report. Reports past the last colour reuse them.
     private final static List<Color> TAB_COLORS = [
         new Color(68, 114, 196),    // blue
@@ -425,11 +430,17 @@ class GridExportImplService extends BaseService {
         sheet.createFreezePane(0, 1)
     }
 
-    // Sheet names that Excel accepts, unique ignoring case. A blank name becomes `Sheet N`.
-    private List<String> uniqueSheetNames(List<String> names) {
+    // Sheet names that Excel accepts, unique ignoring case. A blank name becomes `Sheet N`. In a
+    // workbook with more than one report, each sheet of a report is named `Report - Name`.
+    private List<String> uniqueSheetNames(List<Map> sheets) {
+        boolean multiReport = sheets.collect { (it.report as String)?.trim() }.findAll().unique().size() > 1
         Set<String> used = []
-        names.withIndex().collect { String name, int i ->
-            def base = WorkbookUtil.createSafeSheetName(name?.trim() ?: "Sheet ${i + 1}"),
+        sheets.withIndex().collect { Map sheet, int i ->
+            String name = (sheet.name as String)?.trim() ?: "Sheet ${i + 1}",
+                report = (sheet.report as String)?.trim()
+            if (multiReport && report) name = withReportPrefix(report, name)
+
+            def base = WorkbookUtil.createSafeSheetName(name),
                 ret = base
             for (int n = 2; used.contains(ret.toLowerCase()); n++) {
                 def suffix = " (${n})"
@@ -438,6 +449,17 @@ class GridExportImplService extends BaseService {
             used << ret.toLowerCase()
             return ret
         }
+    }
+
+    // `Report - Name`, shortening the report first so the name stays whole where it can. The report
+    // keeps at least MIN_REPORT_PREFIX_LENGTH characters, and Excel's limit then cuts the name.
+    private String withReportPrefix(String report, String name) {
+        def ret = "${report}${REPORT_SEPARATOR}${name}".toString()
+        if (ret.length() <= MAX_SHEET_NAME_LENGTH) return ret
+
+        int room = Math.max(MAX_SHEET_NAME_LENGTH - REPORT_SEPARATOR.length() - name.length(), MIN_REPORT_PREFIX_LENGTH)
+        if (report.length() > room) report = report.take(room - 1) + '…'
+        return report + REPORT_SEPARATOR + name
     }
 
     // One tab colour per distinct `report`, in order of first appearance.

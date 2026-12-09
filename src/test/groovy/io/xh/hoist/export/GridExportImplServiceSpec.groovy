@@ -208,18 +208,49 @@ class GridExportImplServiceSpec extends Specification implements ServiceUnitTest
     def 'sheets of one report share a tab colour, and sheets with no report keep the default'() {
         when:
         def wb = workbookOf(service.renderWorkbook([
-            sheetSpec('Daily Positions') + [report: 'Daily'],
-            sheetSpec('Weekly Positions') + [report: 'Weekly'],
-            sheetSpec('Daily Trades') + [report: 'Daily'],
+            sheetSpec('Positions') + [report: 'Daily'],
+            sheetSpec('Positions') + [report: 'Weekly'],
+            sheetSpec('Trades') + [report: 'Daily'],
             sheetSpec('Notes')
         ]))
         def tabColor = { String name -> wb.getSheet(name).CTWorksheet.sheetPr?.tabColor?.rgb?.encodeHex()?.toString() }
 
         then:
-        tabColor('Daily Positions') != null
-        tabColor('Daily Positions') == tabColor('Daily Trades')
-        tabColor('Weekly Positions') != tabColor('Daily Positions')
+        tabColor('Daily - Positions') != null
+        tabColor('Daily - Positions') == tabColor('Daily - Trades')
+        tabColor('Weekly - Positions') != tabColor('Daily - Positions')
         tabColor('Notes') == null
+    }
+
+    def 'sheet names carry their report only when the workbook holds more than one report'() {
+        expect: 'one report - the file name already says which'
+        sheetNames(workbookOf(service.renderWorkbook([
+            sheetSpec('Winners') + [report: 'Trading'],
+            sheetSpec('Losers') + [report: 'Trading']
+        ]))) == ['Winners', 'Losers']
+
+        and: 'several reports - each sheet of a report is prefixed, a sheet with no report is not'
+        sheetNames(workbookOf(service.renderWorkbook([
+            sheetSpec('Positions') + [report: 'Portfolio'],
+            sheetSpec('Winners') + [report: 'Trading'],
+            sheetSpec('') + [report: 'Trading'],
+            sheetSpec('Notes')
+        ]))) == ['Portfolio - Positions', 'Trading - Winners', 'Trading - Sheet 3', 'Notes']
+    }
+
+    def 'a long report prefix is shortened first, so the sheet name stays whole where it can'() {
+        when:
+        def names = sheetNames(workbookOf(service.renderWorkbook([
+            sheetSpec('Positions by Sector') + [report: 'Daily Risk Summary'],
+            sheetSpec('A' * 30) + [report: 'Portfolio Analytics'],
+            sheetSpec('Trades') + [report: 'Blotter']
+        ])))
+
+        then:
+        names[0] == 'Daily Ri… - Positions by Sector'
+        names[1] == 'Portfol… - ' + ('A' * 20)
+        names[2] == 'Blotter - Trades'
+        names.every { it.length() <= 31 }
     }
 
     def 'sheets with no data rows are skipped, and a workbook with none renders nothing'() {
