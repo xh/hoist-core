@@ -6,248 +6,168 @@
  */
 package io.xh.hoist.monitor.provided
 
+import io.xh.hoist.admin.ConnectionPoolMonitoringService
 import io.xh.hoist.monitor.Monitor
 import io.xh.hoist.monitor.MonitorResult
-import org.apache.tomcat.jdbc.pool.DataSource as PooledDataSource
 import spock.lang.Specification
 
-import javax.sql.DataSource
-import java.sql.Connection
-import java.sql.Driver
-import java.sql.DriverManager
-import java.sql.DriverPropertyInfo
+import java.lang.reflect.Field
 import java.sql.SQLException
-import java.sql.SQLFeatureNotSupportedException
-import java.util.concurrent.atomic.AtomicLong
-import java.util.logging.Logger
 
 import static io.xh.hoist.util.DateTimeUtils.MINUTES
 import static java.lang.System.currentTimeMillis
 
-/** Covers the new connection step of `xhDbConnectionMonitor`. */
+/** Covers the new connection step of `xhDbConnectionMonitor`, incl. its hold after a rejected login. */
 class DbConnectionMonitorSpec extends Specification {
 
+    static class StubPoolService extends ConnectionPoolMonitoringService {
+        boolean canTest = true
+        int newConnections = 0
+        Closure onNewConnection = {}
+
+        void testPooledConnection(String tableName) {}
+        boolean canTestNewConnection() { canTest }
+        void testNewConnection() {
+            newConnections++
+            onNewConnection()
+        }
+    }
+
     static class TestMonitorDefinitionService extends DefaultMonitorDefinitionService {
-        DataSource testDataSource
-        def getDataSource() { testDataSource }
+        StubPoolService pool = new StubPoolService()
+        def getConnectionPoolMonitoringService() { pool }
     }
 
-    /** Records each connect call. Tomcat loads this class by name, as it does a real driver. */
-    static class RecordingDriver implements Driver {
-        static String lastUrl
-        static Properties lastProps
-        static boolean closed
-        static Closure<Connection> onConnect
+    private static final Field FAILURE_FIELD =
+        DefaultMonitorDefinitionService.getDeclaredField('lastNewDbConnectionFailure').tap { accessible = true }
 
-        static void reset() {
-            lastUrl = null
-            lastProps = null
-            closed = false
-            onConnect = { [close: { closed = true }] as Connection }
-        }
+    private static Map getLastFailure(DefaultMonitorDefinitionService svc) { FAILURE_FIELD.get(svc) as Map }
 
-        Connection connect(String url, Properties info) {
-            lastUrl = url
-            lastProps = info
-            onConnect()
-        }
-
-        boolean acceptsURL(String url) { true }
-        DriverPropertyInfo[] getPropertyInfo(String url, Properties info) { [] as DriverPropertyInfo[] }
-        int getMajorVersion() { 1 }
-        int getMinorVersion() { 0 }
-        boolean jdbcCompliant() { false }
-        Logger getParentLogger() { throw new SQLFeatureNotSupportedException() }
-    }
-
-    def setup() {
-        RecordingDriver.reset()
-    }
-
-    private static PooledDataSource driverPool() {
-        def ret = new PooledDataSource()
-        ret.url = 'jdbc:test:db'
-        ret.driverClassName = RecordingDriver.name
-        ret.username = 'appUser'
-        ret.password = 'secret'
-        ret.dbProperties = [connectTimeout: '15000'] as Properties
+    private static MonitorResult run(DefaultMonitorDefinitionService svc, String params = null) {
+        def ret = new MonitorResult(monitor: new Monitor(code: 'xhDbConnectionMonitor', params: params))
+        svc.xhDbConnectionMonitor(ret)
         ret
     }
 
-    private static AtomicLong pendingSince(DefaultMonitorDefinitionService svc) {
-        def field = DefaultMonitorDefinitionService.getDeclaredField('newDbConnectionPendingSince')
-        field.accessible = true
-        field.get(svc) as AtomicLong
+    private static Closure rejectLogin(String message = 'Access denied for user') {
+        return { throw new SQLException(message) }
     }
 
-    private static MonitorResult newResult() {
-        new MonitorResult(monitor: new Monitor(code: 'xhDbConnectionMonitor'))
-    }
-
-    def 'opens and closes a new connection with the pool driver, URL, credentials and properties'() {
+    def 'tests a new connection after the pooled query'() {
         given:
-        def svc = new TestMonitorDefinitionService(testDataSource: driverPool())
-        def result = newResult()
+        def svc = new TestMonitorDefinitionService()
 
         when:
-        svc.testNewDbConnection(result)
+        def result = run(svc)
 
         then:
-        RecordingDriver.lastUrl == 'jdbc:test:db'
-        RecordingDriver.lastProps.user == 'appUser'
-        RecordingDriver.lastProps.password == 'secret'
-        RecordingDriver.lastProps.connectTimeout == '15000'
-        RecordingDriver.closed
+        svc.pool.newConnections == 1
+        result.metric != null
         !result.message
     }
 
-    def 'does not change the pool dbProperties'() {
+    def 'skips the new connection when testNewConnection is false'() {
         given:
-        def pool = driverPool()
-        def svc = new TestMonitorDefinitionService(testDataSource: pool)
+        def svc = new TestMonitorDefinitionService()
 
         when:
-        svc.testNewDbConnection(newResult())
+        run(svc, '{"testNewConnection": false}')
 
         then:
-        pool.dbProperties == [connectTimeout: '15000'] as Properties
+        svc.pool.newConnections == 0
     }
 
-    def 'throws when the database rejects the new connection'() {
+    def 'skips with a message when the pool cannot test a new connection'() {
         given:
-        RecordingDriver.onConnect = { throw new SQLException('Access denied for user') }
-        def svc = new TestMonitorDefinitionService(testDataSource: driverPool())
+        def svc = new TestMonitorDefinitionService()
+        svc.pool.canTest = false
 
         when:
-        svc.testNewDbConnection(newResult())
+        def result = run(svc)
 
         then:
-        def ex = thrown(SQLException)
-        ex.message == 'Access denied for user'
+        svc.pool.newConnections == 0
+        result.message.startsWith('New connection test skipped')
     }
 
-    def 'throws when the driver does not accept the URL'() {
+    def 'does not retry a rejected login until testNewConnectionRetryMins has passed, then retries'() {
         given:
-        RecordingDriver.onConnect = { null }
-        def svc = new TestMonitorDefinitionService(testDataSource: driverPool())
+        def svc = new TestMonitorDefinitionService()
+        svc.pool.onNewConnection = rejectLogin()
 
         when:
-        svc.testNewDbConnection(newResult())
+        run(svc, params)
+
+        then:
+        thrown(SQLException)
+
+        when: 'the next run reports the failure without a new login'
+        svc.pool.onNewConnection = {}
+        run(svc, params)
+
+        then:
+        def ex = thrown(RuntimeException)
+        ex.message == "New connection failed - not retried for $retryMins minutes: Access denied for user"
+        svc.pool.newConnections == 1
+
+        when: 'the wait has passed'
+        getLastFailure(svc).time = currentTimeMillis() - (retryMins + 1) * MINUTES
+        run(svc, params)
+
+        then:
+        svc.pool.newConnections == 2
+        getLastFailure(svc) == null
+
+        where:
+        params                                | retryMins
+        null                                  | 60
+        '{"testNewConnectionRetryMins": 5}'   | 5
+    }
+
+    def 'does not hold off retries after a failure that is not a rejected login'() {
+        given:
+        def svc = new TestMonitorDefinitionService()
+        svc.pool.onNewConnection = { throw new RuntimeException('Driver did not accept URL') }
+
+        when:
+        run(svc)
 
         then:
         thrown(RuntimeException)
+        getLastFailure(svc) == null
     }
 
-    def 'uses DriverManager when the pool has no driver class name, as Tomcat does'() {
+    def 'records a rejected login with no message as a failure'() {
         given:
-        def driver = new RecordingDriver()
-        DriverManager.registerDriver(driver)
-        def pool = driverPool().tap { driverClassName = null }
-        def svc = new TestMonitorDefinitionService(testDataSource: pool)
+        def svc = new TestMonitorDefinitionService()
+        svc.pool.onNewConnection = { throw new SQLException() }
 
         when:
-        svc.testNewDbConnection(newResult())
+        run(svc)
 
         then:
-        RecordingDriver.lastUrl == 'jdbc:test:db'
-        RecordingDriver.lastProps.user == 'appUser'
-        RecordingDriver.closed
-
-        cleanup:
-        DriverManager.deregisterDriver(driver)
+        thrown(SQLException)
+        getLastFailure(svc).message == 'SQLException'
     }
 
-    def 'fails at once while an earlier new connection is still pending, then recovers'() {
+    def 'clearCaches allows an immediate retry after a rejected login'() {
         given:
-        def svc = new TestMonitorDefinitionService(testDataSource: driverPool())
-        Throwable overlapError = null
-        RecordingDriver.onConnect = {
-            // Simulate a second monitor run while this connect is still in progress.
-            try { svc.testNewDbConnection(newResult()) } catch (Throwable e) { overlapError = e }
-            [close: {}] as Connection
-        }
+        def svc = new TestMonitorDefinitionService()
+        svc.pool.onNewConnection = rejectLogin()
 
         when:
-        svc.testNewDbConnection(newResult())
-
-        then:
-        overlapError instanceof RuntimeException
-        overlapError.message.startsWith('New connection from an earlier run has not completed')
-
-        when: 'the pending attempt completes, the next run connects again'
-        RecordingDriver.reset()
-        svc.testNewDbConnection(newResult())
-
-        then:
-        RecordingDriver.closed
-    }
-
-    def 'replaces a pending attempt once it is stale'() {
-        given:
-        def svc = new TestMonitorDefinitionService(testDataSource: driverPool())
-        pendingSince(svc).set(currentTimeMillis() - 11 * MINUTES)
-
-        when:
-        svc.testNewDbConnection(newResult())
-
-        then:
-        RecordingDriver.closed
-        pendingSince(svc).get() == 0
-    }
-
-    def 'a stale attempt that returns late does not clear the marker of a newer attempt'() {
-        given:
-        def svc = new TestMonitorDefinitionService(testDataSource: driverPool())
-        def newerSince = currentTimeMillis() + 1000
-        RecordingDriver.onConnect = {
-            // Simulate a newer run that took over while this connect hung.
-            pendingSince(svc).set(newerSince)
-            [close: {}] as Connection
-        }
-
-        when:
-        svc.testNewDbConnection(newResult())
-
-        then:
-        pendingSince(svc).get() == newerSince
-    }
-
-    def 'clears the pending flag when the connect fails'() {
-        given:
-        def svc = new TestMonitorDefinitionService(testDataSource: driverPool())
-        RecordingDriver.onConnect = { throw new SQLException('Access denied for user') }
-
-        when:
-        svc.testNewDbConnection(newResult())
+        run(svc)
 
         then:
         thrown(SQLException)
 
         when:
-        RecordingDriver.reset()
-        svc.testNewDbConnection(newResult())
+        svc.pool.onNewConnection = {}
+        svc.clearCaches()
+        run(svc)
 
         then:
-        RecordingDriver.closed
-    }
-
-    def 'skips with a message when the pool does not connect with a driver URL'() {
-        given:
-        def svc = new TestMonitorDefinitionService(testDataSource: dataSource)
-        def result = newResult()
-
-        when:
-        svc.testNewDbConnection(result)
-
-        then:
-        RecordingDriver.lastUrl == null
-        result.message.startsWith('New connection test skipped')
-
-        where:
-        dataSource << [
-            Mock(DataSource),
-            driverPool().tap { dataSourceJNDI = 'java:comp/env/jdbc/app' },
-            driverPool().tap { url = null }
-        ]
+        svc.pool.newConnections == 2
+        getLastFailure(svc) == null
     }
 }

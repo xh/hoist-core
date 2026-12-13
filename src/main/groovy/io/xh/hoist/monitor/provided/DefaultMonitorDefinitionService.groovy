@@ -9,20 +9,13 @@ package io.xh.hoist.monitor.provided
 
 import grails.gorm.transactions.ReadOnly
 import grails.gorm.transactions.Transactional
-import groovy.sql.Sql
 import io.xh.hoist.BaseService
 import io.xh.hoist.config.ConfigSpec
 import io.xh.hoist.monitor.Monitor
 import io.xh.hoist.monitor.MonitorResult
 import io.xh.hoist.monitor.MonitorSpec
-import org.apache.tomcat.jdbc.pool.ClassLoaderUtil
-import org.apache.tomcat.jdbc.pool.PooledConnection
 
-import javax.sql.DataSource
-import java.sql.Connection
-import java.sql.Driver
-import java.sql.DriverManager
-import java.util.concurrent.atomic.AtomicLong
+import java.sql.SQLException
 
 import static io.xh.hoist.monitor.MonitorMetricType.Ceil
 import io.xh.hoist.util.Utils
@@ -30,9 +23,9 @@ import io.xh.hoist.track.TrackLog
 
 import static io.xh.hoist.monitor.MonitorStatus.FAIL
 import static io.xh.hoist.monitor.MonitorStatus.INACTIVE
-import static io.xh.hoist.util.DataSourceUtils.findPooledDataSource
 import static io.xh.hoist.util.DateTimeUtils.MINUTES
 import static io.xh.hoist.util.DateTimeUtils.SECONDS
+import static io.xh.hoist.util.DateTimeUtils.intervalElapsed
 import static java.lang.System.currentTimeMillis
 
 /**
@@ -51,14 +44,14 @@ class DefaultMonitorDefinitionService extends BaseService {
 
     def getClusterObjectsService() { Utils.appContext.clusterObjectsService }
     def getConfigService() { Utils.configService }
+    def getConnectionPoolMonitoringService() { Utils.appContext.connectionPoolMonitoringService }
     def getDataSource() {Utils.dataSource}
     def getLdapService() { Utils.ldapService}
     def getMemoryMonitoringService() { Utils.appContext.memoryMonitoringService}
     def getTrackLogAdminService() { Utils.appContext.trackLogAdminService}
 
-    /** Start time of a new DB connection attempt still in progress, or 0 if none. */
-    private final AtomicLong newDbConnectionPendingSince = new AtomicLong(0)
-    private static final long NEW_DB_CONNECTION_STALE_MS = 10 * MINUTES
+    /** Time and message of the last new DB connection the database rejected, or null if none. */
+    private volatile Map lastNewDbConnectionFailure
 
     void init() {
         ensureRequiredConfigAndMonitorsCreated()
@@ -112,20 +105,35 @@ class DefaultMonitorDefinitionService extends BaseService {
     }
 
     def xhDbConnectionMonitor(MonitorResult result) {
-        def startTime = currentTimeMillis()
-        Sql sql = new Sql(dataSource)
-        try {
-            // Support configurable table name for edge case where XH tables are in a custom schema.
-            def tableName = result.getParam('tableName', 'xh_monitor')
-            sql.rows("SELECT * FROM ${Sql.expand(tableName)} WHERE code = 'xhDbConnectionMonitor'")
-        } finally {
-            sql.close()
-        }
+        def svc = connectionPoolMonitoringService,
+            startTime = currentTimeMillis()
 
-        // Metric times the pooled query only. The new connection is a pass/fail check.
+        // 1) Metric times the pooled query only. The new connection is a pass/fail check.
+        svc.testPooledConnection(result.getParam('tableName', 'xh_monitor'))
         result.metric = currentTimeMillis() - startTime
 
-        if (result.getParam('testNewConnection', true)) testNewDbConnection(result)
+        // 2) Separate test for a fresh connection
+        if (!result.getParam('testNewConnection', true)) return
+        if (!svc.canTestNewConnection()) {
+            result.message = 'New connection test skipped - primary DataSource is not a driver-based Tomcat JDBC pool.'
+            return
+        }
+
+        // A DB can lock an account after repeated failed logins. Do not retry a failed login
+        // until testNewConnectionRetryMins has passed - report the earlier failure instead.
+        def retryMins = result.getParam('testNewConnectionRetryMins', 60),
+            failure = lastNewDbConnectionFailure
+        if (!intervalElapsed(retryMins * MINUTES, failure?.time)) {
+            throw new RuntimeException("New connection failed - not retried for $retryMins minutes: $failure.message")
+        }
+
+        try {
+            svc.testNewConnection()
+            lastNewDbConnectionFailure = null
+        } catch (SQLException e) {
+            lastNewDbConnectionFailure = [time: currentTimeMillis(), message: e.message ?: e.class.simpleName]
+            throw e
+        }
     }
 
     def xhLdapServiceConnectionMonitor(MonitorResult result) {
@@ -157,57 +165,9 @@ class DefaultMonitorDefinitionService extends BaseService {
         result.metric = rpt.breaks.size()
     }
 
-    /**
-     * Open a new physical connection to the primary database, outside the connection pool, with
-     * the pool's own driver, URL and credentials. Throws if the database rejects the connection.
-     *
-     * A query through the pool can succeed long after the database stops accepting new logins,
-     * e.g. after a password change, because the pool reuses connections it opened earlier. The
-     * app then fails only when those connections age out. This check finds the problem early.
-     */
-    protected void testNewDbConnection(MonitorResult result) {
-        // Read from PoolConfiguration - the pool DataSource itself masks the password.
-        def pool = findPooledDataSource(dataSource as DataSource)?.poolProperties
-        if (!pool || pool.dataSource || pool.dataSourceJNDI || !pool.url) {
-            result.message = 'New connection test skipped - primary DataSource is not a driver-based Tomcat JDBC pool.'
-            return
-        }
-
-        // The monitor timeout stops waiting for a hung connect, but cannot stop its thread.
-        // Allow one attempt at a time, so a database that does not answer does not pile up
-        // threads. Let a new attempt replace one that is stale, so the monitor can recover.
-        def now = currentTimeMillis(),
-            pendingSince = newDbConnectionPendingSince.get()
-        if (
-            (pendingSince && now - pendingSince < NEW_DB_CONNECTION_STALE_MS) ||
-            !newDbConnectionPendingSince.compareAndSet(pendingSince, now)
-        ) {
-            throw new RuntimeException('New connection from an earlier run has not completed - database may not be answering.')
-        }
-        try {
-            // Mirror Tomcat's PooledConnection.connectUsingDriver().
-            def props = new Properties()
-            if (pool.dbProperties) props.putAll(pool.dbProperties)
-            if (pool.username != null) props.setProperty('user', pool.username)
-            if (pool.password != null) props.setProperty('password', pool.password)
-
-            Connection conn
-            if (pool.driverClassName) {
-                def driverClass = ClassLoaderUtil.loadClass(
-                    pool.driverClassName,
-                    PooledConnection.classLoader,
-                    Thread.currentThread().contextClassLoader
-                )
-                conn = (driverClass.getConstructor().newInstance() as Driver).connect(pool.url, props)
-                if (!conn) throw new RuntimeException("JDBC driver ${pool.driverClassName} did not accept the configured URL.")
-            } else {
-                conn = DriverManager.getConnection(pool.url, props)
-            }
-            conn.close()
-        } finally {
-            // Clear only our own marker - a stale attempt that returns late must not clear a newer one.
-            newDbConnectionPendingSince.compareAndSet(now, 0)
-        }
+    void clearCaches() {
+        lastNewDbConnectionFailure = null
+        super.clearCaches()
     }
 
     /**
@@ -280,6 +240,7 @@ class DefaultMonitorDefinitionService extends BaseService {
                 notes: 'Reports time taken to query primary application database with a trivial select statement.\n'
                         + 'Then opens a new connection outside the connection pool, and fails if the database rejects it.\n'
                         + 'This catches rejected logins (e.g. a changed password) that the pool can hide for hours.\n'
+                        + 'After a rejected login, waits {testNewConnectionRetryMins} (default 60) before it tries again.\n'
                         + 'Set "testNewConnection" to false to skip the new connection.'
             ),
             new MonitorSpec(
