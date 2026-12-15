@@ -19,8 +19,9 @@ bin/
 /bin/*
 !/bin/changelog
 
-# Local Claude Code instructions
+# Local Claude Code files
 CLAUDE.local.md
+.claude/worktrees/
 
 # OS generated files
 .DS_Store
