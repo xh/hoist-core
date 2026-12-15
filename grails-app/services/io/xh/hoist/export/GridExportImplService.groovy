@@ -35,10 +35,10 @@ import java.time.LocalDate
  *
  * Uses the following properties from `xhExportConfig`:
  *
- *      `streamingCellThreshold`:   Maximum cell count to export to Excel as fully formatted tables. Cells beyond it
- *                                  use Apache POI's streaming API, which frees up heap space but drops the table,
- *                                  outline and column sizing. In a workbook, sheets stay formatted in order while
- *                                  their combined cell count fits, and each sheet that does not fit is streamed.
+ *      `streamingCellThreshold`:   Maximum cell count to export to Excel as fully formatted tables. An export
+ *                                  over it, counting all sheets of a workbook, uses Apache POI's streaming API for
+ *                                  every sheet. That frees up heap space but drops the table, outline and column
+ *                                  sizing.
  *                                  See https://poi.apache.org/components/spreadsheet/how-to.html#sxssf
  */
 class GridExportImplService extends BaseService {
@@ -124,10 +124,9 @@ class GridExportImplService extends BaseService {
      *                  strings, with dates as `yyyy-MM-dd HH:mm:ss`. A value may instead be a map of
      *                  `value` with its own `format` and `type`.
      *
-     * Null entries and sheets with no data rows are skipped. Sheets are formatted in order while
-     * their combined cell count fits within `xhExportConfig.streamingCellThreshold`. Each sheet that
-     * does not fit is written with POI's streaming API, which keeps its number formats and group
-     * fills but drops its table, outline and column sizing.
+     * Null entries and sheets with no data rows are skipped. If the sheets' combined cell count
+     * exceeds `xhExportConfig.streamingCellThreshold`, every sheet is written with POI's streaming
+     * API, which keeps number formats and group fills but drops the table, outline and column sizing.
      *
      * @param sheets the sheets to render
      * @return the workbook's bytes, or null if no sheet has data rows.
@@ -205,43 +204,25 @@ class GridExportImplService extends BaseService {
     }
 
     // Render sheets, each a map of `name`, `type`, `meta`, `rows`, `tableName`, `tableId` and
-    // `tabColor` (a Color), to one workbook. Sheets stay formatted in order while their combined
-    // cell count fits within the streaming threshold, so formatted cells in memory never exceed it.
-    // Sheets that do not fit are written last, through an SXSSFWorkbook that wraps the finished
-    // formatted sheets, then all sheets are put back in order.
+    // `tabColor` (a Color), to one workbook. If their combined cell count exceeds the streaming
+    // threshold, every sheet streams, which drops its table, outline and column sizing.
     private byte[] renderExcelWorkbook(List<Map> sheets) {
-        // Nullable, as before: a null threshold compares below any count, so every sheet streams.
-        Long threshold = config.streamingCellThreshold
-        long formattedCells = 0
-        List<Map> formatted = [], streamed = []
-        sheets.each { Map it ->
-            long cells = (it.rows as List).size() * (it.rows[0].data as List).size()
-            if (formattedCells + cells <= threshold) {
-                formatted << it
-                formattedCells += cells
-            } else {
-                streamed << it
-            }
-        }
+        long cells = sheets.sum { Map it -> (it.rows as List).size() * (it.rows[0].data as List).size() }
+        // A null threshold compares below any count, so the workbook streams.
+        boolean useStreamingAPI = cells > config.streamingCellThreshold
+
+        // A streaming workbook wraps an XSSFWorkbook, whose sheets take the tab colors.
+        XSSFWorkbook xssfWb = new XSSFWorkbook()
+        def wb = useStreamingAPI ? new SXSSFWorkbook(xssfWb, 100) : xssfWb
 
         // One style cache for the workbook, as Excel's limit of 64,000 styles is per workbook.
         Map<String, XSSFCellStyle> styles = [:]
-        XSSFWorkbook xssfWb = new XSSFWorkbook()
-        formatted.each { Map it -> renderSheet(xssfWb, xssfWb.createSheet(it.name as String), it, styles, false) }
-
-        def wb = streamed ? new SXSSFWorkbook(xssfWb, 100) : xssfWb
-        streamed.each { Map it -> renderSheet(wb, wb.createSheet(it.name as String), it, styles, true) }
-
-        sheets.eachWithIndex { Map it, int i ->
-            wb.setSheetOrder(it.name as String, i)
+        sheets.each { Map it ->
+            String name = it.name
+            renderSheet(wb, wb.createSheet(name), it, styles, useStreamingAPI)
             if (it.tabColor) {
-                xssfWb.getSheet(it.name as String).setTabColor(new XSSFColor(it.tabColor as Color, new DefaultIndexedColorMap()))
+                xssfWb.getSheet(name).setTabColor(new XSSFColor(it.tabColor as Color, new DefaultIndexedColorMap()))
             }
-        }
-        // Formatted sheets were created first, so one of them may be active after the reorder.
-        if (streamed && formatted) {
-            wb.setActiveSheet(0)
-            wb.setSelectedTab(0)
         }
 
         // Get byte array
@@ -250,7 +231,7 @@ class GridExportImplService extends BaseService {
             wb.write(outputStream)
         } finally {
             wb.close()
-            if (streamed) wb.dispose()
+            if (useStreamingAPI) wb.dispose()
         }
         outputStream.close()
         return outputStream.toByteArray()

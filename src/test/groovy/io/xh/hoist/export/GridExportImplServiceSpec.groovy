@@ -262,44 +262,22 @@ class GridExportImplServiceSpec extends Specification implements ServiceUnitTest
         e.message.contains('csv')
     }
 
-    def 'only a sheet over the streaming threshold loses its formatting'() {
-        given:
-        testConfigService.set('xhExportConfig', [streamingCellThreshold: 10])
-        def dataRows = (1..10).collect { [data: ["Row $it".toString(), it.toString()], depth: 1] },
-            big = sheetSpec('Big') + [rows: [[data: ['Name', 'Qty'], depth: 0]] + dataRows]
-
-        when:
-        def wb = workbookOf(service.renderWorkbook([big, sheetSpec('Small')]))
-
-        then: 'sheets keep the order given, and the workbook opens on the first'
-        sheetNames(wb) == ['Big', 'Small']
-        wb.activeSheetIndex == 0
-        wb.getSheetAt(0).selected
-        !wb.getSheetAt(1).selected
-
-        and: 'the big sheet streams, without a table, and keeps its values'
-        wb.getSheet('Big').tables.isEmpty()
-        wb.getSheet('Big').getRow(10).getCell(1).numericCellValue == 10d
-        wb.getSheet('Big').paneInformation.horizontalSplitPosition == 1
-
-        and: 'the small sheet keeps its table, formats and outline'
-        wb.getSheet('Small').tables*.name == ['ExportTable2']
-        wb.getSheet('Small').getRow(1).getCell(1).cellStyle.dataFormatString == '#,##0'
-        wb.getSheet('Small').getRow(2).CTRow.outlineLevel == 2
-    }
-
-    def 'formatted sheets share the streaming threshold as one budget, in order'() {
-        given: 'each sheet has 8 cells, under the threshold on its own'
+    def 'a workbook over the streaming threshold streams every sheet, even sheets under it alone'() {
+        given: 'each sheet has 8 cells, under the threshold alone, but 16 together'
         testConfigService.set('xhExportConfig', [streamingCellThreshold: 10])
 
         when:
         def wb = workbookOf(service.renderWorkbook([sheetSpec('First'), sheetSpec('Second')]))
 
-        then: 'the first sheet fits and keeps its table, the second does not fit and streams'
-        wb.getSheet('First').tables*.name == ['ExportTable1']
+        then: 'no sheet has a table, and each keeps its values'
+        wb.getSheet('First').tables.isEmpty()
         wb.getSheet('Second').tables.isEmpty()
         wb.getSheet('Second').getRow(1).getCell(1).numericCellValue == 10d
+        wb.getSheet('Second').paneInformation.horizontalSplitPosition == 1
+
+        and: 'sheets keep the order given, and the workbook opens on the first'
         sheetNames(wb) == ['First', 'Second']
+        wb.activeSheetIndex == 0
     }
 
     def 'a null streaming threshold streams every sheet, as it did before workbooks'() {
