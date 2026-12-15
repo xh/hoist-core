@@ -37,8 +37,8 @@ and `-datamapping`, for `ControllerUnitTest`, `ServiceUnitTest` and `DataTest`),
 byte-buddy and objenesis libraries Spock needs to mock concrete classes. Versions are aligned with
 the Grails BOM used by hoist-core. The harness does not select a JDK - specs run on whatever JDK
 the app's `test` task uses, so an app's suite exercises Hoist on the runtime the app ships with.
-Apps that include a local hoist-core checkout as a composite build (Toolbox's `runHoistInline`)
-get the local harness substituted automatically, as the Gradle project is named `hoist-core-test`.
+Apps that build against a local hoist-core checkout listed in `xh-checkouts.local.json` get the
+local harness substituted automatically, as the Gradle project is named `hoist-core-test`.
 
 Logging needs no setup. The harness configures Logback for the test JVM - console output at
 WARN, with Hoist's `LogSupportConverter` registered so `logInfo` / `logWarn` messages render

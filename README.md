@@ -139,8 +139,8 @@ commonly delivered this way.
 
 This project is a plugin, so `bootRun` is not supported. To run it locally, use a wrapper app that
 includes hoist-core as a dependency. See
-[`docs/application-structure.md`](docs/application-structure.md#inline-hoist-development) for inline
-development against a local checkout, and
+[`docs/application-structure.md`](docs/application-structure.md#local-hoist-checkouts) to build an
+app against a local checkout, and
 [`docs/build-and-publish.md`](docs/build-and-publish.md) for the build pipeline, the JDK contract,
 CI workflows, and the release process.
 

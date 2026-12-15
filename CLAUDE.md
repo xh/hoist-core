@@ -81,7 +81,9 @@ Dependency locking is on in `STRICT` mode. Commit the regenerated lockfiles with
 change. See [`docs/dependency-locking.md`](docs/dependency-locking.md) for the pitfalls.
 
 This is a plugin — `bootRun` is not supported. To run locally, use a wrapper app project that
-includes hoist-core as a dependency.
+includes hoist-core as a dependency. Point the app at this checkout with `xh-checkouts set
+hoist-core <path>` from the app repo, which lists it in the app's `xh-checkouts.local.json`. See
+[`docs/application-structure.md`](docs/application-structure.md#local-hoist-checkouts).
 
 For quick standalone Groovy script verification, check for a SDKMAN-managed runtime at
 `~/.sdkman/candidates/groovy/current/bin/groovy` (not on non-interactive shell PATHs). Use it if

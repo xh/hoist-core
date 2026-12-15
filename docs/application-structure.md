@@ -38,12 +38,13 @@ my-app/
 │   └── tomcat/
 ├── gradle/                  # Gradle wrapper distribution
 ├── build.gradle             # Gradle build configuration
-├── settings.gradle          # Project name + optional composite build for inline hoist-core
+├── settings.gradle          # Project name + local hoist-core checkout, if listed
 ├── gradle.properties        # App metadata, framework versions, dev flags
 ├── gradle.lockfile          # Gradle dependency lock file
 ├── buildscript-gradle.lockfile  # Gradle plugin lock file
 ├── .env.template            # Required/optional environment variables (template)
 ├── .env                     # Local environment values (git-ignored)
+├── xh-checkouts.local.json  # Local library checkouts to build against (git-ignored)
 ├── gradlew / gradlew.bat    # Gradle wrapper scripts
 ├── CHANGELOG.md             # Version history
 └── README.md                # Project documentation
@@ -75,7 +76,6 @@ grailsVersion=<version>
 hoistCoreVersion=<version>
 dotEnvGradlePluginVersion=<version>
 
-runHoistInline=false
 enableHotSwap=false
 localDevXmx=2G
 
@@ -91,8 +91,7 @@ Key properties:
 | `xhAppCode` | Short identifier used in instance config env vars, log file names, and framework internals |
 | `xhAppPackage` | Root Java/Groovy package for all server-side code |
 | `majorJavaVersion` | JDK version for the compile toolchain in `build.gradle` - see [JDK Choice](#jdk-choice) |
-| `hoistCoreVersion` | The published hoist-core version to use (ignored when `runHoistInline=true`). Absent in an app that gets hoist-core through a client-specific plugin |
-| `runHoistInline` | When `true`, builds hoist-core from a local checkout via Gradle composite build - see [Inline Hoist Development](#inline-hoist-development) |
+| `hoistCoreVersion` | The published hoist-core version to use. A [local hoist-core checkout](#local-hoist-checkouts) replaces it. Absent in an app that gets hoist-core through a client-specific plugin |
 | `enableHotSwap` | Enables the JVM HotSwap agent for faster server-side dev iteration |
 | `localDevXmx` | JVM max heap for local `bootRun` |
 
@@ -103,22 +102,27 @@ builds clean on the old locks. See [When to Regenerate](./dependency-locking.md#
 
 ### `settings.gradle`
 
-Sets the project name. In inline mode, it also adds a local hoist-core checkout as a Gradle
-composite build:
+Sets the project name. It also reads `xh-checkouts.local.json` and adds each Gradle checkout it
+lists, such as hoist-core, as a composite build. See [Local Hoist Checkouts](#local-hoist-checkouts).
 
 ```groovy
-import static java.lang.Boolean.parseBoolean
-
 rootProject.name = 'my-app'
 
-if (parseBoolean(runHoistInline)) {
-    def hoistCorePath = System.getenv('XH_HOIST_CORE_PATH') ?: '../hoist-core'
-    println "${xhAppName}: running with Hoist Core INLINE from ${hoistCorePath}...."
-    includeBuild hoistCorePath
-} else {
-    println "${xhAppName}: running with Hoist Core PACKAGED at v${hoistCoreVersion}...."
+// Build against the local checkouts in xh-checkouts.local.json.
+def checkouts = file('xh-checkouts.local.json')
+if (checkouts.exists() && !'off'.equalsIgnoreCase(System.getenv('XH_CHECKOUTS'))) {
+    new groovy.json.JsonSlurper().parse(checkouts).each { id, path ->
+        if (id.contains(':')) {
+            includeBuild(file(path))
+            gradle.ext.xhCheckouts = true
+        }
+    }
 }
 ```
+
+An id with a `:` is a Gradle `group:name`, such as `io.xh:hoist-core`. Other ids are npm packages,
+which the client build reads. `gradle.ext.xhCheckouts` tells `build.gradle` that a checkout is in
+the build, so it can skip [dependency locking](./dependency-locking.md#enabling-locking-in-an-app).
 
 ### `build.gradle`
 
@@ -328,7 +332,7 @@ This section covers only the layout of `client-app/` and the conventions apps sh
 does not own client-side facts. Details copied here would go stale. Before you state a
 client-side fact or change client-side code, check the source:
 
-- **Build, scripts, lint, tests, and inline mode** - the hoist-dev-utils README. The installed copy
+- **Build, scripts, lint, tests, and local checkouts** - the hoist-dev-utils README. The installed copy
   at `client-app/node_modules/@xh/hoist-dev-utils/README.md` matches the version the app uses.
   The [latest README](https://github.com/xh/hoist-dev-utils#readme) is on GitHub.
 - **Client framework** - the hoist-react docs. They cover components, state management with MobX,
@@ -510,30 +514,42 @@ restart. This uses [HotswapAgent](http://hotswapagent.org/), which needs more lo
 
 Toolbox has a working example of this setup.
 
-### Inline Hoist Development
+### Local Hoist Checkouts
 
-To develop hoist-core or hoist-react alongside an app, check out the framework repos as siblings
-of the app and turn on inline mode:
+To develop hoist-core, hoist-react or a companion library alongside an app, build the app against
+your local checkout of it. Each app checkout lists these in `xh-checkouts.local.json` at its root.
+This git-ignored file maps a package id to a checkout path, relative to the file. The client dev
+server, tests and type checks read it through `@xh/hoist-dev-utils` v17+. The server build reads it
+in [`settings.gradle`](#settingsgradle).
 
-- **hoist-core**: Set `runHoistInline=true` in `gradle.properties` or
-  `~/.gradle/gradle.properties`, or pass `-PrunHoistInline=true` to Gradle.
-- **hoist-react**: Run the `startWithHoist` script instead of `start`.
+Edit the file with `xh-checkouts`, which dev-utils installs in `client-app/node_modules/.bin`:
 
-To use a checkout at another path, such as a git worktree, set these env vars to absolute paths:
+```bash
+xh-checkouts set hoist-core                                   # paired worktree, else ../hoist-core
+xh-checkouts set hoist-react ../hoist-react-worktrees/my-feature
+xh-checkouts show                                             # each checkout, its path and branch
+xh-checkouts remove hoist-core                                # back to the published version
+```
 
-- `XH_HOIST_CORE_PATH` - read by `settings.gradle`. Defaults to `../hoist-core`.
-- `XH_HOIST_REACT_PATH` - the client-side equivalent, read by `@xh/hoist-dev-utils` 16.3+. The
-  app's `startWithHoist` and `testWithHoist` scripts must also use it, so check them before you
-  rely on it. The hoist-dev-utils README gives the required script form.
+`hoist-core` and `hoist-react` stand for the ids `io.xh:hoist-core` and `@xh/hoist`. Without a
+path, `set` uses the library's paired worktree when run in an app worktree, else its sibling
+checkout. An app worktree can then build against framework worktrees on matching feature branches.
 
-Both apply only in inline mode. They let an app worktree build against framework worktrees on
-matching feature branches. If the hoist-core path does not exist, Gradle fails with a clear error.
+Restart the dev servers after a change. Production builds ignore the file. Set `XH_CHECKOUTS=off`
+to ignore it for one run. The hoist-dev-utils README section
+[Local checkouts](https://github.com/xh/hoist-dev-utils#local-checkouts) is the full reference,
+including the client-side setup.
 
-Hot reload does not apply to a Grails plugin built inline. Changes to hoist-core source still need
-a server restart.
+This file replaces the `runHoistInline` Gradle flag, the `XH_HOIST_CORE_PATH` and
+`XH_HOIST_REACT_PATH` variables, and the `startWithHoist` script. To move an app off them, follow
+the hoist-dev-utils
+[v17 upgrade notes](https://github.com/xh/hoist-dev-utils/blob/develop/docs/upgrade-notes/v17-upgrade-notes.md).
+
+Hot reload does not apply to a Grails plugin built from a checkout. Changes to hoist-core source
+still need a server restart.
 
 An app with dependency locking should lock packaged builds only, because the committed lockfile
-cannot track an inline graph. Pass `-PrunHoistInline=false` when you regenerate the locks. See
+cannot track a checkout's graph. Set `XH_CHECKOUTS=off` when you regenerate the locks. See
 [Enabling Locking in an App](./dependency-locking.md#enabling-locking-in-an-app).
 
 ## Conventions Summary

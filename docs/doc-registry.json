@@ -199,7 +199,7 @@
             "mcpCategory": "concept",
             "viewerCategory": "devops",
             "description": "Standard Hoist application repository layout — server and client structure, build configuration, deployment, JDK choice.",
-            "keywords": ["build.gradle", "gradle.properties", "grails-app/init", "client-app", "Bootstrap.ts", "AppModel", "Docker", "Nginx", "Tomcat", "JDK", "Java version", "bytecode", "Gradle toolchain", "xh-tomcat", "runHoistInline", "inline", "XH_HOIST_CORE_PATH", "XH_HOIST_REACT_PATH", "worktree", "hot reload", "HotswapAgent", "enableHotSwap"]
+            "keywords": ["build.gradle", "gradle.properties", "grails-app/init", "client-app", "Bootstrap.ts", "AppModel", "Docker", "Nginx", "Tomcat", "JDK", "Java version", "bytecode", "Gradle toolchain", "xh-tomcat", "xh-checkouts", "xh-checkouts.local.json", "XH_CHECKOUTS", "local checkout", "runHoistInline", "inline", "worktree", "hot reload", "HotswapAgent", "enableHotSwap"]
         },
         {
             "id": "docs/dependency-locking.md",
@@ -207,7 +207,7 @@
             "mcpCategory": "devops",
             "viewerCategory": "devops",
             "description": "Gradle dependency locking for Hoist apps - lockfile setup, when and how to regenerate, and pitfalls.",
-            "keywords": ["lockfile", "gradle.lockfile", "dependency locking", "dependencyLocking", "LockMode.STRICT", "write-locks", "update-locks", "hoistCoreVersion", "grailsVersion", "SNAPSHOT", "runHoistInline", "Dependabot"]
+            "keywords": ["lockfile", "gradle.lockfile", "dependency locking", "dependencyLocking", "LockMode.STRICT", "write-locks", "update-locks", "hoistCoreVersion", "grailsVersion", "SNAPSHOT", "XH_CHECKOUTS", "xh-checkouts", "Dependabot"]
         },
         {
             "id": "docs/build-and-publish.md",

@@ -44,39 +44,39 @@ Add a `dependencyLocking` block to `build.gradle` twice: once inside the `builds
 once at the project level. Use `STRICT` mode, which also fails a build whose lockfile is missing
 instead of resolving it unlocked.
 
-Most Hoist apps support [inline hoist-core development](./application-structure.md#inline-hoist-development)
-through the `runHoistInline` flag. An inline build takes its dependency graph from the local
-hoist-core checkout, which a committed lockfile cannot track. Lock the project configurations for
-packaged builds only:
+Most Hoist apps can build against a [local hoist-core checkout](./application-structure.md#local-hoist-checkouts)
+listed in `xh-checkouts.local.json`. That build takes its dependency graph from the checkout, which
+a committed lockfile cannot track. The `settings.gradle` block that reads the file sets
+`gradle.ext.xhCheckouts` when it includes a checkout. Lock the project configurations for packaged
+builds only:
 
 ```groovy
-import static java.lang.Boolean.parseBoolean
-
 buildscript {
     // ...repositories and classpath dependencies...
     dependencyLocking { lockAllConfigurations(); lockMode = LockMode.STRICT }
 }
 
-// After changing a dependency, run: ./gradlew dependencies --write-locks -PrunHoistInline=false
-// Locking applies to packaged builds only. An inline build takes its transitive graph from the
-// local hoist-core checkout, which the lock state cannot track.
-if (!parseBoolean(runHoistInline)) {
+// After changing a dependency, run: XH_CHECKOUTS=off ./gradlew dependencies --write-locks
+// Locking applies to packaged builds only. A build with a local checkout of hoist-core, listed in
+// xh-checkouts.local.json, takes its transitive graph from that checkout, which the lock state
+// cannot track.
+if (!gradle.ext.has('xhCheckouts')) {
     dependencyLocking { lockAllConfigurations(); lockMode = LockMode.STRICT }
 }
 ```
 
-An app without `runHoistInline` can drop the `if` guard and the `-PrunHoistInline=false` flag. An
-app that builds a different plugin inline should guard on that plugin's flag instead.
+An app that never builds against a Gradle checkout can drop the `if` guard and the
+`XH_CHECKOUTS=off` prefix.
 
 To create the lockfiles:
 
 1. Add the blocks above to `build.gradle`.
-2. Run `./gradlew dependencies --write-locks -PrunHoistInline=false`.
+2. Run `XH_CHECKOUTS=off ./gradlew dependencies --write-locks`.
 3. Run `./gradlew build` to confirm that the build passes against the new locks.
 4. Commit `gradle.lockfile` and `buildscript-gradle.lockfile` with the `build.gradle` change.
 
-Keep `runHoistInline=false` in the committed `gradle.properties`. CI, Dependabot and production
-builds then all resolve the locked, packaged graph.
+Keep `xh-checkouts.local.json` out of git. CI, Dependabot and production builds then all resolve
+the locked, packaged graph.
 
 ## How Locking Works
 
@@ -156,8 +156,8 @@ snapshot, and whenever the snapshot line changes its dependencies.
 | Task | pnpm | Gradle |
 |------|------|--------|
 | Install from the lockfile | `pnpm install --frozen-lockfile` | Any build. `STRICT` mode also fails if a lockfile is missing |
-| Record the graph after an edit | `pnpm install` | `./gradlew dependencies --write-locks -PrunHoistInline=false` |
-| Update one dependency, keep the rest | `pnpm update <pkg>` | `./gradlew dependencies --update-locks <group>:<module> -PrunHoistInline=false` |
+| Record the graph after an edit | `pnpm install` | `XH_CHECKOUTS=off ./gradlew dependencies --write-locks` |
+| Update one dependency, keep the rest | `pnpm update <pkg>` | `XH_CHECKOUTS=off ./gradlew dependencies --update-locks <group>:<module>` |
 | Explain why a version resolved | `pnpm why <pkg>` | `./gradlew dependencyInsight --dependency <module> --configuration runtimeClasspath` |
 | Check the locked hoist-core version | `grep` the lockfile | `grep '^io.xh:hoist-core:' gradle.lockfile` |
 
@@ -176,7 +176,7 @@ for this reason - see [Build Configuration](./build-and-publish.md#build-configu
 
 1. Set the new version of the Hoist dependency. For a direct dependency, that is
    `hoistCoreVersion` in `gradle.properties`.
-2. Run `./gradlew dependencies --write-locks -PrunHoistInline=false`.
+2. Run `XH_CHECKOUTS=off ./gradlew dependencies --write-locks`.
 3. Run `grep '^io.xh:hoist-core:' gradle.lockfile` and confirm the hoist-core version.
 4. Commit the version change and both lockfiles together.
 
@@ -206,7 +206,7 @@ either side of each lockfile and then regenerate:
 
 ```bash
 git checkout --theirs gradle.lockfile buildscript-gradle.lockfile
-./gradlew dependencies --write-locks -PrunHoistInline=false
+XH_CHECKOUTS=off ./gradlew dependencies --write-locks
 git add gradle.lockfile buildscript-gradle.lockfile
 ```
 
@@ -217,8 +217,8 @@ commit any diff.
 ### Dependabot
 
 Dependabot regenerates Gradle lockfiles in its own PRs. Hoist-core's Dependabot PRs show this. It
-runs the app's Gradle build with `--write-locks` and the committed `gradle.properties`, which is
-another reason to keep `runHoistInline=false` there.
+runs the app's Gradle build with `--write-locks` on the committed files. With no checkouts file in
+git, it locks the packaged graph.
 
 The lockfile update is best-effort. If Dependabot's Gradle run fails, the PR can arrive with the
 old lockfiles, and a `STRICT` build then fails on it. One cause is a repository that Dependabot
@@ -230,7 +230,7 @@ covers hoist-core only.
 
 ## Locking in Hoist-Core
 
-Hoist-core locks its own build the same way, but without the inline guard. It has one lockfile per
+Hoist-core locks its own build the same way, but without the checkouts guard. It has one lockfile per
 project and a `resolveAndLockAll` task to regenerate them all. That setup affects hoist-core builds only. See
 [Build Configuration](./build-and-publish.md#build-configuration).
 
@@ -249,14 +249,13 @@ transitive dependency builds clean against the old lockfile. The app then runs a
 library than its Hoist dependency declares. One that adds or removes a dependency fails the next
 build. See [Snapshots](#snapshots).
 
-### Regenerating in Inline Mode
+### Regenerating with a Local Checkout
 
-With `runHoistInline=true`, the project configurations are not locked. A `--write-locks` run in
-that mode removes their lock state: `gradle.lockfile` loses every module line. The next packaged
-build then fails with "is locked but does not have lock state". Always pass `-PrunHoistInline=false`
-when you regenerate, even if the project's `gradle.properties` sets it to `false`. A developer can
-turn inline mode on in `~/.gradle/gradle.properties`, which takes priority over the project file.
-Only the command-line flag overrides both.
+With a hoist-core checkout in `xh-checkouts.local.json`, the project configurations are not locked.
+A `--write-locks` run then removes their lock state: `gradle.lockfile` loses every module line. The
+next packaged build fails with "is locked but does not have lock state". Always set
+`XH_CHECKOUTS=off` when you regenerate. The file is git-ignored and set per checkout, so a
+developer or agent may not know it lists hoist-core.
 
 ### Removing a Configuration
 
