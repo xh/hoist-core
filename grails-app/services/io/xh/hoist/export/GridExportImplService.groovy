@@ -113,12 +113,8 @@ class GridExportImplService extends BaseService {
      *                  and unique within the workbook, ignoring case, with a ` (2)` style suffix. A
      *                  blank name becomes `Sheet N`, from its position in the workbook.
      *      `type`:     `excel` or `excelTable`. Any other type, such as `csv`, is rejected.
-     *      `report`:   Optional label for the report the sheet belongs to. Sheets of one report
-     *                  share a tab colour, and each report gets a different one, in order of first
-     *                  appearance. Sheets with no report keep the default tab colour. If the
-     *                  workbook holds more than one report, each sheet of a report is named
-     *                  `Report - Name`. A long report is shortened first, so the name stays whole
-     *                  where it can.
+     *      `tabColor`: Optional tab colour, as a hex string such as `#4472C4`. Sheets without one
+     *                  keep Excel's default.
      *      `meta`:     One map per column: `field`, `type` (a hoist-react `FieldType`), `format`
      *                  (an Excel number format) and `width` (in Excel units, or null to size the
      *                  column to fit).
@@ -137,23 +133,21 @@ class GridExportImplService extends BaseService {
      * @return the workbook's bytes, or null if no sheet has data rows.
      */
     byte[] renderWorkbook(List<Map> sheets) {
-        sheets = sheets?.findAll() ?: []
-        def badType = sheets.find { !(it.type in ['excel', 'excelTable']) }
+        List<Map> given = sheets?.findAll() ?: []
+        def badType = given.find { !(it.type in ['excel', 'excelTable']) }
         if (badType) throw new RoutineRuntimeException("Workbook sheet type not supported: ${badType.type}")
 
-        sheets = sheets.findAll { it.meta && (it.rows as List)?.size() > 1 }
-        if (!sheets) return null
+        List<Map> withData = given.findAll { it.meta && (it.rows as List)?.size() > 1 }
+        if (!withData) return null
 
-        def names = uniqueSheetNames(sheets),
-            tabColors = tabColorsByReport(sheets)
-
+        def names = uniqueSheetNames(withData)
         def ret = renderExcelWorkbook(
-            sheets.withIndex().collect { Map sheet, int i ->
+            withData.withIndex().collect { Map sheet, int i ->
                 sheet + [
                     name     : names[i],
                     tableName: "ExportTable${i + 1}".toString(),
-                    tableId  : i + 1,
-                    tabColor : tabColors[reportOf(sheet)]
+                    tableId  : i + 1L,
+                    tabColor : parseTabColor(sheet.tabColor as String)
                 ]
             }
         )
@@ -170,19 +164,6 @@ class GridExportImplService extends BaseService {
     // ExcelFormat from ExcelFormat.js in Hoist-React
     private final static def ExcelFormat = [LONG_TEXT: 'Text'].asImmutable()
     private final static int MAX_SHEET_NAME_LENGTH = 31
-    private final static int MIN_REPORT_PREFIX_LENGTH = 8
-    private final static String REPORT_SEPARATOR = ' - '
-    // Tab colours for workbook sheets, one per report. Reports past the last colour reuse them.
-    private final static List<Color> TAB_COLORS = [
-        new Color(68, 114, 196),    // blue
-        new Color(237, 125, 49),    // orange
-        new Color(112, 173, 71),    // green
-        new Color(255, 192, 0),     // gold
-        new Color(112, 48, 160),    // purple
-        new Color(91, 155, 213),    // light blue
-        new Color(165, 165, 165),   // grey
-        new Color(158, 72, 14)      // brown
-    ].asImmutable()
 
     private byte[] getFileData(String type, List rows, List meta) {
         switch(type) {
@@ -224,26 +205,32 @@ class GridExportImplService extends BaseService {
     }
 
     // Render sheets, each a map of `name`, `type`, `meta`, `rows`, `tableName`, `tableId` and
-    // `tabColor`, to one workbook. Sheets stay formatted in order while their combined cell count
-    // fits within the streaming threshold, so formatted cells in memory never exceed it. Sheets that
-    // do not fit are written last, through an SXSSFWorkbook that wraps the finished formatted sheets,
-    // then all sheets are put back in order.
+    // `tabColor` (a Color), to one workbook. Sheets stay formatted in order while their combined
+    // cell count fits within the streaming threshold, so formatted cells in memory never exceed it.
+    // Sheets that do not fit are written last, through an SXSSFWorkbook that wraps the finished
+    // formatted sheets, then all sheets are put back in order.
     private byte[] renderExcelWorkbook(List<Map> sheets) {
         // Nullable, as before: a null threshold compares below any count, so every sheet streams.
         Long threshold = config.streamingCellThreshold
         long formattedCells = 0
-        def (streamed, formatted) = sheets.split { Map it ->
+        List<Map> formatted = [], streamed = []
+        sheets.each { Map it ->
             long cells = (it.rows as List).size() * (it.rows[0].data as List).size()
-            if (formattedCells + cells > threshold) return true
-            formattedCells += cells
-            return false
+            if (formattedCells + cells <= threshold) {
+                formatted << it
+                formattedCells += cells
+            } else {
+                streamed << it
+            }
         }
 
+        // One style cache for the workbook, as Excel's limit of 64,000 styles is per workbook.
+        Map<String, XSSFCellStyle> styles = [:]
         XSSFWorkbook xssfWb = new XSSFWorkbook()
-        formatted.each { Map it -> renderSheet(xssfWb, xssfWb.createSheet(it.name as String), it, false) }
+        formatted.each { Map it -> renderSheet(xssfWb, xssfWb.createSheet(it.name as String), it, styles, false) }
 
         def wb = streamed ? new SXSSFWorkbook(xssfWb, 100) : xssfWb
-        streamed.each { Map it -> renderSheet(wb, wb.createSheet(it.name as String), it, true) }
+        streamed.each { Map it -> renderSheet(wb, wb.createSheet(it.name as String), it, styles, true) }
 
         sheets.eachWithIndex { Map it, int i ->
             wb.setSheetOrder(it.name as String, i)
@@ -269,7 +256,7 @@ class GridExportImplService extends BaseService {
         return outputStream.toByteArray()
     }
 
-    private void renderSheet(wb, Sheet sheet, Map spec, boolean useStreamingAPI) {
+    private void renderSheet(wb, Sheet sheet, Map spec, Map<String, XSSFCellStyle> styles, boolean useStreamingAPI) {
         List rows = spec.rows as List,
             meta = spec.meta as List
         def tableRows = rows.size()
@@ -318,8 +305,7 @@ class GridExportImplService extends BaseService {
             definedWidthColumns.add(i)
         }}
 
-        def styles = [:],
-            groupColors = [],
+        def groupColors = [],
             pendingGroups = [],
             completedGroups = [],
             valueParseFailures = 0
@@ -356,13 +342,14 @@ class GridExportImplService extends BaseService {
                 value = value?.toString()
 
                 // Set cell data format (skipping column headers)
-                // Cache style based on format and depth (for group colors) in order to prevent costly or prohibited
-                // generation of cell styles on workbook (max. 64,000)
+                // Cache style based on format and group color in order to prevent costly or prohibited
+                // generation of cell styles on workbook (max. 64,000). Group colors depend on each
+                // sheet's depth, so the key uses the color rather than the depth.
                 if (i > 0 && format) {
-                    int depth = rowMap.depth ?: 0
-                    String styleKey = format + '|' + depth.toString()
+                    Color groupColor = grouped ? groupColors[rowMap.depth ?: 0] : null
+                    String styleKey = format + '|' + groupColor?.RGB
                     if (!styles[styleKey]) {
-                        styles[styleKey] = registerCellStyleForFormat(wb, format, grouped ? groupColors[depth] : null)
+                        styles[styleKey] = registerCellStyleForFormat(wb, format, groupColor)
                     }
                     cell.setCellStyle(styles[styleKey])
                 }
@@ -444,16 +431,11 @@ class GridExportImplService extends BaseService {
         sheet.createFreezePane(0, 1)
     }
 
-    // Sheet names that Excel accepts, unique ignoring case. A blank name becomes `Sheet N`. In a
-    // workbook with more than one report, each sheet of a report is named `Report - Name`.
+    // Sheet names that Excel accepts, unique ignoring case. A blank name becomes `Sheet N`.
     private List<String> uniqueSheetNames(List<Map> sheets) {
-        boolean multiReport = sheets.collect { reportOf(it) }.findAll().unique().size() > 1
         Set<String> used = []
         sheets.withIndex().collect { Map sheet, int i ->
-            String name = (sheet.name as String)?.trim() ?: "Sheet ${i + 1}",
-                report = reportOf(sheet)
-            if (multiReport && report) name = withReportPrefix(report, name)
-
+            String name = (sheet.name as String)?.trim() ?: "Sheet ${i + 1}"
             def base = WorkbookUtil.createSafeSheetName(name),
                 ret = base
             for (int n = 2; used.contains(ret.toLowerCase()); n++) {
@@ -465,26 +447,13 @@ class GridExportImplService extends BaseService {
         }
     }
 
-    // `Report - Name`, shortening the report first so the name stays whole where it can. The report
-    // keeps at least MIN_REPORT_PREFIX_LENGTH characters, and Excel's limit then cuts the name.
-    private String withReportPrefix(String report, String name) {
-        def ret = "${report}${REPORT_SEPARATOR}${name}".toString()
-        if (ret.length() <= MAX_SHEET_NAME_LENGTH) return ret
-
-        int room = Math.max(MAX_SHEET_NAME_LENGTH - REPORT_SEPARATOR.length() - name.length(), MIN_REPORT_PREFIX_LENGTH)
-        if (report.length() > room) report = report.take(room - 1) + '…'
-        return report + REPORT_SEPARATOR + name
-    }
-
-    // One tab colour per distinct `report`, in order of first appearance.
-    private Map<String, Color> tabColorsByReport(List<Map> sheets) {
-        List reports = sheets.collect { reportOf(it) }.findAll().unique()
-        reports.withIndex().collectEntries { report, int i -> [report, TAB_COLORS[i % TAB_COLORS.size()]] }
-    }
-
-    // A sheet's report, trimmed, or null if blank.
-    private String reportOf(Map sheet) {
-        (sheet.report as String)?.trim() ?: null
+    // A `#RRGGBB` tab colour as a Color, or null if blank.
+    private Color parseTabColor(String hex) {
+        if (!hex?.trim()) return null
+        if (!(hex.trim() ==~ /#[0-9a-fA-F]{6}/)) {
+            throw new RoutineRuntimeException("Workbook sheet tabColor must be a hex colour such as '#4472C4': ${hex}")
+        }
+        return Color.decode(hex.trim())
     }
 
     private void noteExport() {

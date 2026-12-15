@@ -205,69 +205,37 @@ class GridExportImplServiceSpec extends Specification implements ServiceUnitTest
         ]
     }
 
-    def 'sheets of one report share a tab colour, and sheets with no report keep the default'() {
+    def 'a sheet takes its tabColor, and a sheet without one keeps the default'() {
         when:
         def wb = workbookOf(service.renderWorkbook([
-            sheetSpec('Positions') + [report: 'Daily'],
-            sheetSpec('Positions') + [report: 'Weekly'],
-            sheetSpec('Trades') + [report: 'Daily'],
-            sheetSpec('Notes')
+            sheetSpec('Positions') + [tabColor: '#4472C4'],
+            sheetSpec('Trades') + [tabColor: ' #ed7d31 '],
+            sheetSpec('Notes') + [tabColor: '']
         ]))
         def tabColor = { String name -> wb.getSheet(name).CTWorksheet.sheetPr?.tabColor?.rgb?.encodeHex()?.toString() }
 
         then:
-        tabColor('Daily - Positions') != null
-        tabColor('Daily - Positions') == tabColor('Daily - Trades')
-        tabColor('Weekly - Positions') != tabColor('Daily - Positions')
+        tabColor('Positions').endsWith('4472c4')
+        tabColor('Trades').endsWith('ed7d31')
         tabColor('Notes') == null
     }
 
-    def 'reports are matched after trimming, for both tab colour and name'() {
+    def 'a tabColor that is not a hex colour is rejected'() {
         when:
-        def wb = workbookOf(service.renderWorkbook([
-            sheetSpec('Positions') + [report: 'Daily'],
-            sheetSpec('Trades') + [report: 'Daily '],
-            sheetSpec('Risk') + [report: 'Weekly'],
-            sheetSpec('Notes') + [report: '  ']
-        ]))
-        def tabColor = { String name -> wb.getSheet(name).CTWorksheet.sheetPr?.tabColor?.rgb?.encodeHex()?.toString() }
+        service.renderWorkbook([sheetSpec('Positions') + [tabColor: 'blue']])
 
         then:
-        sheetNames(wb) == ['Daily - Positions', 'Daily - Trades', 'Weekly - Risk', 'Notes']
-        tabColor('Daily - Positions') == tabColor('Daily - Trades')
-        tabColor('Weekly - Risk') != tabColor('Daily - Positions')
-        tabColor('Notes') == null
+        def e = thrown(RoutineRuntimeException)
+        e.message.contains('tabColor')
     }
 
-    def 'sheet names carry their report only when the workbook holds more than one report'() {
-        expect: 'one report - the file name already says which'
-        sheetNames(workbookOf(service.renderWorkbook([
-            sheetSpec('Winners') + [report: 'Trading'],
-            sheetSpec('Losers') + [report: 'Trading']
-        ]))) == ['Winners', 'Losers']
-
-        and: 'several reports - each sheet of a report is prefixed, a sheet with no report is not'
-        sheetNames(workbookOf(service.renderWorkbook([
-            sheetSpec('Positions') + [report: 'Portfolio'],
-            sheetSpec('Winners') + [report: 'Trading'],
-            sheetSpec('') + [report: 'Trading'],
-            sheetSpec('Notes')
-        ]))) == ['Portfolio - Positions', 'Trading - Winners', 'Trading - Sheet 3', 'Notes']
-    }
-
-    def 'a long report prefix is shortened first, so the sheet name stays whole where it can'() {
+    def 'sheets share cell styles, so the workbook holds one copy of each'() {
         when:
-        def names = sheetNames(workbookOf(service.renderWorkbook([
-            sheetSpec('Positions by Sector') + [report: 'Daily Risk Summary'],
-            sheetSpec('A' * 30) + [report: 'Portfolio Analytics'],
-            sheetSpec('Trades') + [report: 'Blotter']
-        ])))
+        def one = workbookOf(service.renderWorkbook([sheetSpec('A')]))
+        def three = workbookOf(service.renderWorkbook([sheetSpec('A'), sheetSpec('B'), sheetSpec('C')]))
 
         then:
-        names[0] == 'Daily Ri… - Positions by Sector'
-        names[1] == 'Portfol… - ' + ('A' * 20)
-        names[2] == 'Blotter - Trades'
-        names.every { it.length() <= 31 }
+        three.numCellStyles == one.numCellStyles
     }
 
     def 'sheets with no data rows are skipped, and a workbook with none renders nothing'() {
