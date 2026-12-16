@@ -14,6 +14,7 @@ import io.xh.hoist.BaseService
 
 import static io.xh.hoist.json.JSONSerializer.serialize
 import static io.xh.hoist.json.JSONSerializer.serializePretty
+import static io.xh.hoist.util.GormUtils.withWriteConflictRetry
 
 /**
  * Manage a given user's preferences, with typed getters & setters.
@@ -224,19 +225,20 @@ class PrefService extends BaseService {
         return userPref ? userPref.externalUserValue(jsonAsObject: true) : defaultPref.externalDefaultValue(jsonAsObject: true)
     }
 
-    @Transactional
+    // Retried if it races another write of the same pref for the user - e.g. two browser tabs that
+    // both find the pref unset and both insert it. A retry finds the winner's row and updates it.
+    // The read passes `cache: false`. `UserPreference` maps `cache true`, so its queries are
+    // otherwise cacheable, and a retry must see the row the other request committed.
     private void setUserPreference(String key, String value, String type, String username) {
-        def defaultPref = getDefaultPreference(key, type)
+        withWriteConflictRetry(UserPreference) {
+            def defaultPref = getDefaultPreference(key, type),
+                userPref = UserPreference.findByPreferenceAndUsername(defaultPref, username, [cache: false]) ?:
+                    new UserPreference(preference: defaultPref, username: username)
 
-        def userPref = UserPreference.findByPreferenceAndUsername(defaultPref, username, [cache: true])
-
-        if (!userPref) {
-            userPref = new UserPreference(preference: defaultPref, username: username)
+            userPref.userValue = value
+            userPref.lastUpdatedBy = authUsername
+            userPref.save()
         }
-
-        userPref.userValue = value
-        userPref.lastUpdatedBy = authUsername
-        userPref.save()
     }
 
     @ReadOnly

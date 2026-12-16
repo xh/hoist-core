@@ -201,6 +201,37 @@ class JsonBlobServiceSpec extends Specification implements ServiceUnitTest<JsonB
         service.list('grid').size() == 1
     }
 
+    def 'createOrUpdate gives a new blob a token derived from type, name and owner'() {
+        when:
+        def mine = service.createOrUpdate('grid', 'state', [value: [a: 1]])
+        def bobs = service.createOrUpdate('grid', 'state', [value: [a: 1]], 'bob')
+        def plain = service.create(type: 'grid', name: 'other', value: [:])
+
+        then:
+        mine.owner == 'alice'
+        mine.token.size() == 16
+        bobs.token.size() == 16
+        mine.token != bobs.token
+        plain.token.size() == 8
+    }
+
+    def 'createOrUpdate takes the derived token from an archived blob that holds it'() {
+        given:
+        def first = service.createOrUpdate('grid', 'state', [value: [:]])
+        def derived = first.token
+        service.archive(derived)
+
+        when:
+        def second = service.createOrUpdate('grid', 'state', [value: [:]])
+
+        then: 'the archived blob gets a random token, so the database still arbitrates the key'
+        second.token == derived
+        def archived = JsonBlob.findAllByName('state').findAll { it.archivedDate }
+        archived.size() == 1
+        archived[0].token != derived
+        archived[0].token.size() == 8
+    }
+
     def 'deleteByNameAndOwner removes matching blobs outright'() {
         given:
         service.create(type: 'grid', name: 'mine', value: [:])
