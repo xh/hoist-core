@@ -144,8 +144,28 @@ are logged at INFO during startup, as they can arrive unintentionally.
 | `dbUser` | Database username |
 | `dbPassword` | Database password |
 | `bootstrapAdminUser` | Admin user for local dev (see [authorization.md](./authorization.md)) |
+| `allowedOrigins` | Origins that can call the server from a browser - see [Allowed origins](#allowed-origins) |
 | `multiInstanceEnabled` | Set to `'false'` to disable multi-instance clustering |
 | `otlpEnabledInLocalDev` | Set to `'true'` to allow OTLP export of metrics and traces while running in local development. Defaults to `'false'` and has no effect outside of local dev. |
+
+### Allowed origins
+
+`allowedOrigins` is a comma-separated list of the origins that can make CORS requests and open
+WebSockets. An entry is an origin or a Spring origin pattern:
+
+```yaml
+allowedOrigins: https://portal.example.com, https://*.example.org:[8080,8081]
+```
+
+A YAML list also works. If the config is not set or is blank, any origin is allowed. When set, it replaces
+`grails.cors.allowedOriginPatterns`. It does not replace `grails.cors.allowedOrigins`, or an
+`allowedOrigins` entry under `grails.cors.mappings`. CORS also allows those origins, so remove them
+from an app that uses this config. `RuntimeConfig.defaultConfig()` applies it to CORS, so the app's
+`runtime.groovy` must call that method. A request with no `Origin` header is not affected.
+
+List the app's own public origin too if a proxy terminates TLS or changes the host. The server then
+sees the app's own client as a cross-origin caller, unless it processes forwarded headers. Set the
+same value on every instance.
 
 ### AppEnvironment
 

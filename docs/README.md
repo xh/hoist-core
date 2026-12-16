@@ -44,7 +44,9 @@ and conventions.
 | Set up application monitors | [`monitoring.md`](./monitoring.md) |
 | Publish observable metrics (Prometheus, OTLP) | [`metrics.md`](./metrics.md) |
 | Add distributed tracing to your app | [`tracing.md`](./tracing.md) |
+| Serve an API to callers that present a token | [`authentication.md`](./authentication.md#token-requests) |
 | Push messages to clients via WebSocket | [`websocket.md`](./websocket.md) |
+| Serve your own WebSocket endpoint | [`websocket.md`](./websocket.md#app-websocket-endpoints) |
 | Make HTTP calls to external services | [`http-client.md`](./http-client.md) |
 | Send emails from your app | [`email.md`](./email.md) |
 | Understand the exception hierarchy | [`exception-handling.md`](./exception-handling.md) |

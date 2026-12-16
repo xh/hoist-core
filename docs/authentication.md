@@ -39,6 +39,8 @@ password validation.
 ```
 Request arrives at HoistFilter
     │
+    ├── Path under tokenPaths? ── Yes ──→ Call authenticateToken() on every request, no session
+    │
     ├── User already in session OR URL whitelisted? ── Yes ──→ Pass through
     │
     └── No ──→ Call completeAuthentication()
@@ -55,14 +57,15 @@ Request arrives at HoistFilter
 
 The HTTP session is the durable source of truth for identity. It holds a single `xhIdentity`
 attribute - a `HoistIdentity` with the apparent username and the authenticated username. The
-two differ only during impersonation.
+two differ only during impersonation. A [token request](#token-requests) is the exception: its
+identity lives on the thread only.
 
 Identity accessors do not read the session directly. They read a per-thread `HoistIdentity`
 cache, which the framework installs at each thread entry point:
 
 - `HoistFilter` - at HTTP request entry, from the session.
 - `HoistWebSocketHandler` - on WebSocket lifecycle callbacks, from handshake-captured
-  attributes.
+  attributes. `HoistWebSocketEndpointHandler` does the same for app endpoints.
 - `HoistPromiseFactory` - propagates the caller's identity into Grails `task {}` workers.
 - `ClusterTask` - propagates identity across cluster boundaries for remote service calls.
 
@@ -92,6 +95,8 @@ The app-facing contract:
 | `login(request, username, password)` | returns `false` | Support interactive form-based login |
 | `logout()` | returns `false` | Support explicit logout - clear app-specific auth state |
 | `getClientConfig()` | empty map | Send auth config to the client before authentication |
+| `tokenPaths` | empty list | [Authenticate paths by token](#token-requests), with no session |
+| `authenticateToken(request)` | returns `null` (401) | Check the token of a request under `tokenPaths` |
 | `isWhitelist(request)` | suffix match on `whitelistURIs` | Apply custom whitelist logic |
 
 #### `completeAuthentication()`
@@ -158,6 +163,71 @@ alias), `/xh/login`, `/xh/logout`, `/xh/version`, and `/xh/authConfig`. Subclass
 entries in their constructor or `init()`. The list deliberately excludes the client's
 `authStatus` check URI - SSO apps need that request to reach `completeAuthentication()` so
 they can install a user on the session.
+
+#### Token requests
+
+Some requests come from a caller that presents a token each time and holds no session, such as
+another app that calls this server from the browser. To serve them, override two members of
+`BaseAuthenticationService`:
+
+| Member | Purpose |
+|--------|---------|
+| `tokenPaths` | Path prefixes to authenticate by token |
+| `authenticateToken(request)` | Check the token and return its `HoistUser` |
+
+```groovy
+class AuthenticationService extends BaseAuthenticationService {
+
+    def tokenValidatorService, userService
+
+    List<String> tokenPaths = ['/api']
+
+    protected HoistUser authenticateToken(HttpServletRequest request) {
+        // App code. Throws NotAuthenticatedException for a missing, invalid or expired token.
+        def token = tokenValidatorService.validate(request)
+
+        if (!token.scopes.contains('orders.read')) throw new NotAuthorizedException()
+
+        request.setAttribute('tokenExpiry', token.expiry)
+        return userService.find(token.username)
+    }
+}
+```
+
+```groovy
+// UrlMappings.groovy
+"/api/orders/$action?/$id?"(controller: 'orderApi')
+```
+
+```groovy
+@TokenOnly
+@AccessAll
+class OrderApiController extends BaseController {
+    def list() { renderJSON(orderService.listFor(user)) }
+}
+```
+
+Hoist checks these paths before it looks at a session or the whitelist:
+
+- It ignores any session on the request and creates none. The user applies to that request only, so
+  any instance in the cluster can serve it.
+- A prefix matches whole segments of the decoded path, below the context path. `/api` covers `/api`
+  and `/api/orders`, but not `/apiary`.
+- A null user returns a 401 and an inactive user returns a 403. An exception returns its own status,
+  with an empty body. Any exception that is not an `HttpException` returns a 500, so convert the
+  exceptions of a token library. A failed `JSONClient` call to an identity provider passes on the
+  provider's status, such as a 404, unless you convert it.
+- `UserService.find()` must resolve the username of the returned user.
+- Impersonation does not apply. An attempt to start it, to call `setUser()`, or to log out, throws.
+
+Set `tokenPaths` as a property or in the constructor. Hoist reads it before `init()` runs.
+
+**Annotate every controller under a token path with `@TokenOnly`.** Grails also serves a controller
+at its default and `/rest/` routes, which are outside the prefix and accept a session. `@TokenOnly`
+refuses any request that `authenticateToken()` did not accept. The controller still needs an
+[access annotation](./authorization.md#access-annotations).
+
+A [WebSocket endpoint](./websocket.md#app-websocket-endpoints) uses the same paths and the same hook.
 
 ### BaseUserService
 

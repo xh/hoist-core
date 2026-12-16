@@ -8,6 +8,7 @@
 package io.xh.hoist
 
 import groovy.transform.CompileStatic
+import io.xh.hoist.exception.NotAuthenticatedException
 import io.xh.hoist.exception.NotAuthorizedException
 import io.xh.hoist.exception.NotFoundException
 import io.xh.hoist.log.LogSupport
@@ -16,6 +17,8 @@ import io.xh.hoist.security.AccessAll
 import io.xh.hoist.security.AccessRequiresAllRoles
 import io.xh.hoist.security.AccessRequiresAnyRole
 import io.xh.hoist.security.AccessRequiresRole
+import io.xh.hoist.security.TokenAuthentication
+import io.xh.hoist.security.TokenOnly
 import io.xh.hoist.telemetry.trace.SpanRef
 import io.xh.hoist.user.HoistUser
 import io.xh.hoist.user.IdentityService
@@ -51,13 +54,19 @@ class HoistInterceptor implements LogSupport {
      */
     boolean before() {
         def req = getRequest()
+        Class clazz = controllerClass?.clazz
+
+        // Must precede all other checks, so that nothing below can admit a request without a token.
+        if (clazz?.isAnnotationPresent(TokenOnly) && !TokenAuthentication.find(req)) {
+            throw new NotAuthenticatedException('This endpoint requires a token.')
+        }
+
         if (isWebSocketHandshake(req) || isActuator(req) ) {
             return true
         }
 
         // Get controller method
         HoistUser user = identityService.user
-        Class clazz = controllerClass?.clazz
         String actionNm = actionName ?: controllerClass?.defaultAction
         Method method = clazz && actionNm ? findMethod(clazz, actionNm) : null
 
@@ -94,7 +103,15 @@ class HoistInterceptor implements LogSupport {
     private boolean isWebSocketHandshake(HttpServletRequest req) {
         def upgradeHeader = req?.getHeader('upgrade'),
             uri = req?.requestURI
-        upgradeHeader == 'websocket' && uri?.endsWith(HoistWebSocketConfigurer.WEBSOCKET_PATH)
+        (upgradeHeader == 'websocket' && uri?.endsWith(HoistWebSocketConfigurer.WEBSOCKET_PATH)) ||
+            isEndpointHandshake(req)
+    }
+
+    // Served by a HoistWebSocketEndpoint, which has no controller.
+    private boolean isEndpointHandshake(HttpServletRequest req) {
+        !controllerClass &&
+            'websocket'.equalsIgnoreCase(req?.getHeader('upgrade')) &&
+            TokenAuthentication.find(req)
     }
 
     private boolean isActuator(HttpServletRequest req) {

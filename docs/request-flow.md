@@ -105,9 +105,12 @@ The filter performs three critical functions:
    in a `RUNNING` state. If the instance is still starting up or shutting down, the request is
    rejected with an `InstanceNotAvailableException` before any other processing.
 
-2. **Authentication gating** — `authenticationService.allowRequest()` first checks if the request
-   already has an authenticated user (`identityService.findAuthUser(request)`) **or** if the
-   request URI is whitelisted (`isWhitelist(request)`). Whitelisted endpoints — including `/ping`,
+2. **Authentication gating** — If the path is under one of the app's `tokenPaths`,
+   `authenticationService.allowRequest()` calls `authenticateToken()` and ignores any session. See
+   [Token requests](./authentication.md#token-requests). For any other path, it first checks if
+   the request already has an authenticated user (`identityService.findAuthUser(request)`) **or**
+   if the request URI is whitelisted (`isWhitelist(request)`). Whitelisted endpoints — including
+   `/ping`,
    `/xh/login`, `/xh/logout`, `/xh/ping`, `/xh/version`, and `/xh/authConfig` — are allowed
    through without authentication. If neither condition is met, the filter calls
    `completeAuthentication()` to attempt authentication. If `allowRequest()` returns `false`, the
@@ -145,19 +148,21 @@ before any controller action executes.
 
 The interceptor's `before()` method:
 
-1. **Skips WebSocket handshakes and actuator endpoints** — WebSocket requests are identified by
+1. **Checks `@TokenOnly`** — Throws `NotAuthenticatedException` (401) if the controller has this
+   annotation and the request was not authenticated by token.
+2. **Skips WebSocket handshakes and actuator endpoints** — WebSocket requests are identified by
    both the `upgrade: websocket` header and the configured WebSocket URI path. These have their
    own security.
-2. **Resolves the controller action** — Looks up the `Method` object for the requested action. If
+3. **Resolves the controller action** — Looks up the `Method` object for the requested action. If
    the method doesn't exist, throws `NotFoundException` (404).
-3. **Evaluates access annotations** — Checks the method first, then the class, for one of the
+4. **Evaluates access annotations** — Checks the method first, then the class, for one of the
    access annotations. The first annotation found is used:
    - `@AccessAll` — Any authenticated user can access.
    - `@AccessRequiresRole("ROLE")` — User must have the specified role. Takes a single `String`.
    - `@AccessRequiresAnyRole(["R1", "R2"])` — User must have at least one. Takes a `String[]`.
    - `@AccessRequiresAllRoles(["R1", "R2"])` — User must have all. Takes a `String[]`.
    - `@Access(["R1", "R2"])` — Deprecated; equivalent to `@AccessRequiresAllRoles`. Takes a `String[]`.
-4. **Throws `NotAuthorizedException` (403)** — If the user lacks the required role(s).
+5. **Throws `NotAuthorizedException` (403)** — If the user lacks the required role(s).
 
 **Every controller endpoint must have an access annotation** — either on the method or the class.
 If none is found, the interceptor's behavior defaults to blocking the request (no annotation found
