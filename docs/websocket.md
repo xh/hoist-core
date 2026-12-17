@@ -139,8 +139,9 @@ causing clients to reconnect.
 
 A managed wrapper around a raw `WebSocketSession` that adds:
 
-- **Thread safety** — Wraps the session in a `ConcurrentWebSocketSessionDecorator` with
-  configurable send-time limit and buffer size limit (from `xhWebSocketConfig`).
+- **Thread safety and send limits** - Wraps the session so that several threads can send to it, with
+  a send-time limit and a buffer size limit from `xhWebSocketConfig`. See
+  [Send limits](#send-limits).
 - **User identity** — Reads `authUsername` and `apparentUsername` strings from the session's HTTP
   session attributes (set during the handshake by `HoistFilter`/authentication). Accounts for
   admin impersonation by tracking both identities. Provides `getAuthUser()` and
@@ -199,7 +200,7 @@ via `HttpSessionHandshakeInterceptor`. This bean is conditionally registered onl
 
 | Config key | Type | Default | Description |
 |------------|------|---------|-------------|
-| `xhWebSocketConfig` | `json` | `{sendTimeLimitMs: 1000, bufferSizeLimitBytes: 1000000}` | Parameters for the `ConcurrentWebSocketSessionDecorator` wrapping each session. `sendTimeLimitMs` controls the maximum time (in milliseconds) to wait for a send to complete before timing out. `bufferSizeLimitBytes` controls the maximum buffer size for pending outgoing messages. |
+| `xhWebSocketConfig` | `json` | `{sendTimeLimitMs: 1000, bufferSizeLimitBytes: 1000000}` | [Send limits](#send-limits) for each session. `sendTimeLimitMs` is the maximum time in milliseconds that a send can take while other messages wait behind it. `bufferSizeLimitBytes` is the maximum size of the messages that wait. |
 
 The `xhWebSocketConfig` is read by `HoistWebSocketChannel` at channel creation time. Changing
 this config affects only newly created channels — existing channels retain their original
@@ -207,8 +208,26 @@ settings until they reconnect.
 
 These values are tuned for typical Hoist usage. Increase `bufferSizeLimitBytes` if pushing large
 payloads (e.g. full grid datasets), and increase `sendTimeLimitMs` if clients are on slow
-connections. If a send exceeds either limit, the `ConcurrentWebSocketSessionDecorator` will close
-the session, and the client will need to reconnect.
+connections.
+
+### Send limits
+
+A session sends one message at a time. A message pushed during a send waits in a buffer. Hoist checks
+both limits each time a message joins the buffer, so a slow send with nothing behind it does not pass
+a limit.
+
+When a session passes a limit:
+
+1. Hoist logs an error and drops the messages in the buffer and all later ones. The channel reports
+   `isOpen: false`, and each later push to it counts in `messages.sendErrors`.
+2. The send in progress continues. It ends when the client has read the message, or when Tomcat
+   times out after 20 seconds.
+3. Hoist closes the session with status 4500 and removes the channel. After a timeout, Tomcat drops
+   the connection instead, and the client gets no status.
+4. The hoist-react client reconnects at its next heartbeat check, within 10 seconds, with a new
+   channel key.
+
+`messages.sent` includes a message once it joins the buffer, even if a limit drops it later.
 
 ## Application Implementation
 
@@ -455,9 +474,9 @@ webSocketService.allChannels.each { channelMap ->
 
 ### Sending large payloads without adjusting buffer limits
 
-The `ConcurrentWebSocketSessionDecorator` enforces a buffer size limit (default 1MB via
-`xhWebSocketConfig.bufferSizeLimitBytes`). If a message exceeds this limit — or if multiple
-messages queue up beyond it — the session is forcibly closed.
+Each session has a buffer size limit (default 1MB via
+`xhWebSocketConfig.bufferSizeLimitBytes`). If the messages that wait behind a send exceed this limit,
+the session closes. See [Send limits](#send-limits).
 
 ```groovy
 // ❌ Risky: pushing large datasets without considering buffer limits

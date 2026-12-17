@@ -16,7 +16,6 @@ import org.springframework.util.MultiValueMap
 import org.springframework.web.socket.CloseStatus
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
-import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator
 import org.springframework.web.util.UriComponentsBuilder
 
 import java.time.Instant
@@ -28,7 +27,7 @@ import static java.util.UUID.randomUUID
 
 /**
  * Managed wrapper around a raw WebSocketSession:
- *  - Adds thread safety, exception hardening, and timeouts via ConcurrentWebSocketSessionDecorator.
+ *  - Adds thread safety, exception hardening, and send limits via ManagedWebSocketSession.
  *  - Looks up authorized/apparent HoistUsers from the session, accounting for admin impersonation.
  *  - Tracks basic metadata about connection status for display in the Hoist admin console.
  */
@@ -60,7 +59,7 @@ class HoistWebSocketChannel implements JSONFormat, LogSupport {
 
         logDebug("Creating managed socket session", [sendTimeLimit: sendTimeLimit, bufferSizeLimit: bufferSizeLimit])
 
-        session = new ConcurrentWebSocketSessionDecorator(webSocketSession, sendTimeLimit, bufferSizeLimit)
+        session = new ManagedWebSocketSession(webSocketSession, sendTimeLimit, bufferSizeLimit)
         authUsername = identityService.authUsername ?: 'unknownUser'
         apparentUsername = identityService.username ?: 'unknownUser'
         appVersion = queryParams.getFirst('appVersion')
@@ -80,6 +79,8 @@ class HoistWebSocketChannel implements JSONFormat, LogSupport {
     boolean sendMessage(TextMessage message) {
         try {
             session.sendMessage(message)
+            // A closing session drops messages without an error.
+            if (!session.open) return false
             sentMessageCount++
             lastSentTime = Instant.now()
             return true
