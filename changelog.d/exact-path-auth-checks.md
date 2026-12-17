@@ -6,6 +6,4 @@
 
 ### 🐞 Bug Fixes
 
-* Fixed security issues in request authentication and authorization. Some crafted requests could
-  skip authentication, or skip the role check for a signed-in user. All apps should upgrade
-  promptly.
+* Fixed security issues in request authentication and authorization.
