@@ -51,7 +51,8 @@ class HoistInterceptor implements LogSupport {
      */
     boolean before() {
         def req = getRequest()
-        if (isWebSocketHandshake(req) || isActuator(req) ) {
+        // Exempt only requests with no controller, so the role check always runs for a controller.
+        if (!controllerClass && (isWebSocketHandshake(req) || isActuator(req))) {
             return true
         }
 

@@ -79,9 +79,8 @@ class HoistFilter implements Filter, LogSupport {
         if (!traceService.enabled) return false
         def uri = req.requestURI
         if (!uri) return true
-        if (uri == '/ping' || uri == '/xh/ping' || uri == '/xh/version') return false
-        if (uri.endsWith(HoistWebSocketConfigurer.WEBSOCKET_PATH)) return false
-        return true
+        def path = uri - req.contextPath
+        return !(path in ['/ping', '/xh/ping', '/xh/version', HoistWebSocketConfigurer.WEBSOCKET_PATH])
     }
 
     private void handleRequestTraced(HttpServletRequest req, HttpServletResponse res, FilterChain chain) {
