@@ -68,7 +68,7 @@ dependencies {
     }
 
     //-------------------------------------------------------
-    // Grails 8.0 REST Plugin Defaults
+    // Grails 8.1 REST Plugin Defaults
     //-------------------------------------------------------
     profile "org.apache.grails.profiles:plugin"
     developmentOnly "org.springframework.boot:spring-boot-devtools"
@@ -102,7 +102,7 @@ dependencies {
     }
 
     api "com.esotericsoftware:kryo:5.7.1"
-    api "tools.jackson.core:jackson-databind:$jacksonVersion"  // Security pin - drop once grails-bom catches up
+    api "tools.jackson.core:jackson-databind"
     api "com.jayway.jsonpath:json-path:3.0.0"
     api "com.microsoft.azure:msal4j:1.26.1"
     api "org.apache.directory.api:api-ldap-client-api:2.1.9"
