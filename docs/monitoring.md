@@ -299,9 +299,33 @@ from scratch — but extending it is the recommended approach.
 | `xhMemoryMonitor` | Heap usage over a configurable lookback window | `%` (avg or max) |
 | `xhClientErrorsMonitor` | Count of client-reported errors (primaryOnly) | Error count |
 | `xhLoadTimeMonitor` | Longest tracked event in lookback window (primaryOnly) | Seconds |
-| `xhDbConnectionMonitor` | Time to execute a trivial SELECT on the primary DB | Milliseconds |
+| `xhDbConnectionMonitor` | Time to execute a trivial SELECT on the primary DB. Also fails if a new connection outside the pool fails | Milliseconds |
 | `xhLdapServiceConnectionMonitor` | Time to look up a user via LDAP (if enabled) | Milliseconds |
 | `xhClusterBreaksMonitor` | Count of distributed object discrepancies across instances | Break count |
+
+`xhDbConnectionMonitor` also opens a new connection with the pool's own driver, URL and
+credentials, and closes it at once. A query through the pool can succeed for hours after the
+database starts to reject new logins, e.g. after a password change, because the pool reuses
+connections that it opened earlier. The new connection makes the monitor fail as soon as a login
+fails. The metric times the pooled query only. Set the `testNewConnection` param to `false` to skip
+the new connection. The checks themselves are `testPooledConnection()` and `testNewConnection()` on
+`ConnectionPoolMonitoringService`.
+
+* The monitor skips the new connection if the primary DataSource is not a driver-based Tomcat JDBC
+  pool.
+* Each run adds one database login per instance.
+* A connect timeout in the pool `dbProperties` limits how long a new connection can hang if the
+  database does not answer.
+* The new connection needs one free slot under the database user's connection limit. If the pool
+  can use every slot, the monitor fails when the pool is full.
+* After the database rejects a new connection, each instance waits `testNewConnectionRetryMins`
+  (default 60) before it tries again. Runs in that time fail with the earlier error. This limits
+  failed logins, so a database that locks accounts after repeated failed logins (e.g. Oracle's
+  `FAILED_LOGIN_ATTEMPTS`) does not lock the app's account before the alert fires. A lock would also
+  block other apps or instances that share the account. Raise the wait if the database allows few
+  failed logins, or set `testNewConnection` to `false` if the risk is not acceptable. To retry
+  sooner, e.g. after a DBA unlocks the account, clear caches on the `MonitorDefinitionService` in
+  the Admin Console.
 
 The `ensureRequiredConfigAndMonitorsCreated()` method (called by `init()`) auto-creates both the
 required `xhMonitorConfig` soft-config entry and missing `Monitor` rows at startup with sensible

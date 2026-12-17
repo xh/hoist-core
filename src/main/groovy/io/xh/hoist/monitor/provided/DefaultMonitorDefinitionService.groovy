@@ -9,12 +9,13 @@ package io.xh.hoist.monitor.provided
 
 import grails.gorm.transactions.ReadOnly
 import grails.gorm.transactions.Transactional
-import groovy.sql.Sql
 import io.xh.hoist.BaseService
 import io.xh.hoist.config.ConfigSpec
 import io.xh.hoist.monitor.Monitor
 import io.xh.hoist.monitor.MonitorResult
 import io.xh.hoist.monitor.MonitorSpec
+
+import java.sql.SQLException
 
 import static io.xh.hoist.monitor.MonitorMetricType.Ceil
 import io.xh.hoist.util.Utils
@@ -24,6 +25,7 @@ import static io.xh.hoist.monitor.MonitorStatus.FAIL
 import static io.xh.hoist.monitor.MonitorStatus.INACTIVE
 import static io.xh.hoist.util.DateTimeUtils.MINUTES
 import static io.xh.hoist.util.DateTimeUtils.SECONDS
+import static io.xh.hoist.util.DateTimeUtils.intervalElapsed
 import static java.lang.System.currentTimeMillis
 
 /**
@@ -42,10 +44,14 @@ class DefaultMonitorDefinitionService extends BaseService {
 
     def getClusterObjectsService() { Utils.appContext.clusterObjectsService }
     def getConfigService() { Utils.configService }
+    def getConnectionPoolMonitoringService() { Utils.appContext.connectionPoolMonitoringService }
     def getDataSource() {Utils.dataSource}
     def getLdapService() { Utils.ldapService}
     def getMemoryMonitoringService() { Utils.appContext.memoryMonitoringService}
     def getTrackLogAdminService() { Utils.appContext.trackLogAdminService}
+
+    /** Time and message of the last new DB connection the database rejected, or null if none. */
+    private volatile Map lastNewDbConnectionFailure
 
     void init() {
         ensureRequiredConfigAndMonitorsCreated()
@@ -99,17 +105,35 @@ class DefaultMonitorDefinitionService extends BaseService {
     }
 
     def xhDbConnectionMonitor(MonitorResult result) {
-        def startTime = currentTimeMillis()
-        Sql sql = new Sql(dataSource)
-        try {
-            // Support configurable table name for edge case where XH tables are in a custom schema.
-            def tableName = result.getParam('tableName', 'xh_monitor')
-            sql.rows("SELECT * FROM ${Sql.expand(tableName)} WHERE code = 'xhDbConnectionMonitor'")
-        } finally {
-            sql.close()
+        def svc = connectionPoolMonitoringService,
+            startTime = currentTimeMillis()
+
+        // 1) Metric times the pooled query only. The new connection is a pass/fail check.
+        svc.testPooledConnection(result.getParam('tableName', 'xh_monitor'))
+        result.metric = currentTimeMillis() - startTime
+
+        // 2) Separate test for a fresh connection
+        if (!result.getParam('testNewConnection', true)) return
+        if (!svc.canTestNewConnection()) {
+            result.message = 'New connection test skipped - primary DataSource is not a driver-based Tomcat JDBC pool.'
+            return
         }
 
-        result.metric = currentTimeMillis() - startTime
+        // A DB can lock an account after repeated failed logins. Do not retry a failed login
+        // until testNewConnectionRetryMins has passed - report the earlier failure instead.
+        def retryMins = result.getParam('testNewConnectionRetryMins', 60),
+            failure = lastNewDbConnectionFailure
+        if (!intervalElapsed(retryMins * MINUTES, failure?.time)) {
+            throw new RuntimeException("New connection failed - not retried for $retryMins minutes: $failure.message")
+        }
+
+        try {
+            svc.testNewConnection()
+            lastNewDbConnectionFailure = null
+        } catch (SQLException e) {
+            lastNewDbConnectionFailure = [time: currentTimeMillis(), message: e.message ?: e.class.simpleName]
+            throw e
+        }
     }
 
     def xhLdapServiceConnectionMonitor(MonitorResult result) {
@@ -139,6 +163,11 @@ class DefaultMonitorDefinitionService extends BaseService {
 
         def rpt = clusterObjectsService.getClusterObjectsReport()
         result.metric = rpt.breaks.size()
+    }
+
+    void clearCaches() {
+        lastNewDbConnectionFailure = null
+        super.clearCaches()
     }
 
     /**
@@ -208,7 +237,11 @@ class DefaultMonitorDefinitionService extends BaseService {
                 failThreshold: 10000,
                 metricUnit: 'ms',
                 active: true,
-                notes: 'Reports time taken to query primary application database with a trivial select statement.'
+                notes: 'Reports time taken to query primary application database with a trivial select statement.\n'
+                        + 'Then opens a new connection outside the connection pool, and fails if the database rejects it.\n'
+                        + 'This catches rejected logins (e.g. a changed password) that the pool can hide for hours.\n'
+                        + 'After a rejected login, waits {testNewConnectionRetryMins} (default 60) before it tries again.\n'
+                        + 'Set "testNewConnection" to false to skip the new connection.'
             ),
             new MonitorSpec(
                 code: 'xhLdapServiceConnectionMonitor',

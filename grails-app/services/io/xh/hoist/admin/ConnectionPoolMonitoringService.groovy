@@ -7,13 +7,19 @@
 
 package io.xh.hoist.admin
 
+import groovy.sql.Sql
 import io.xh.hoist.BaseService
 import io.xh.hoist.config.ConfigService
 import io.xh.hoist.exception.DataNotAvailableException
+import org.apache.tomcat.jdbc.pool.ClassLoaderUtil
 import org.apache.tomcat.jdbc.pool.DataSource as PooledDataSource
 import org.apache.tomcat.jdbc.pool.PoolConfiguration
+import org.apache.tomcat.jdbc.pool.PooledConnection
 
 import javax.sql.DataSource
+import java.sql.Connection
+import java.sql.Driver
+import java.sql.DriverManager
 import java.util.concurrent.ConcurrentHashMap
 
 import static io.xh.hoist.util.DataSourceUtils.findPooledDataSource
@@ -130,9 +136,70 @@ class ConnectionPoolMonitoringService extends BaseService {
         return ret
     }
 
+    /**
+     * Run a trivial query on the primary database through the connection pool. Throws if the
+     * query fails. Used by `xhDbConnectionMonitor`.
+     *
+     * @param tableName Hoist monitor table to query - set if XH tables are in a custom schema.
+     */
+    void testPooledConnection(String tableName = 'xh_monitor') {
+        new Sql(dataSource).withCloseable {
+            it.rows("SELECT * FROM ${Sql.expand(tableName)} WHERE code = 'xhDbConnectionMonitor'")
+        }
+    }
+
+    /** True if the primary DataSource is a driver-based Tomcat JDBC pool, as testNewConnection() requires. */
+    boolean canTestNewConnection() {
+        def pool = poolConfiguration
+        pool && !pool.dataSource && !pool.dataSourceJNDI && pool.url
+    }
+
+    /**
+     * Open a new physical connection to the primary database, outside the connection pool, with
+     * the pool's own driver, URL and credentials, and close it at once. Throws if the database
+     * rejects the connection. Used by `xhDbConnectionMonitor`.
+     *
+     * A query through the pool can succeed long after the database stops accepting new logins,
+     * e.g. after a password change, because the pool reuses connections it opened earlier. The
+     * app then fails only when those connections age out. This check finds the problem early.
+     *
+     * Not gated by `xhConnPoolMonitoringConfig.enabled`, which controls snapshots only.
+     * Throws if not supported - check {@link #canTestNewConnection} first.
+     *
+     * Each call is a new login. Callers that repeat it against a database that locks accounts
+     * after failed logins need their own back-off - `xhDbConnectionMonitor` waits after a failure.
+     */
+    void testNewConnection() {
+        if (!canTestNewConnection()) {
+            throw new RuntimeException('New connection test not supported - primary DataSource is not a driver-based Tomcat JDBC pool.')
+        }
+
+        // Read from PoolConfiguration - the pool DataSource itself masks the password.
+        connectUsingDriver(poolConfiguration).close()
+    }
+
     //------------------------
     // Implementation
     //------------------------
+
+    /** Mirror Tomcat's PooledConnection.connectUsingDriver(). */
+    private Connection connectUsingDriver(PoolConfiguration pool) {
+        def props = new Properties()
+        if (pool.dbProperties) props.putAll(pool.dbProperties)
+        if (pool.username != null) props.setProperty('user', pool.username)
+        if (pool.password != null) props.setProperty('password', pool.password)
+
+        if (!pool.driverClassName) return DriverManager.getConnection(pool.url, props)
+
+        def driverClass = ClassLoaderUtil.loadClass(
+            pool.driverClassName,
+            PooledConnection.classLoader,
+            Thread.currentThread().contextClassLoader
+        )
+        def ret = (driverClass.getConstructor().newInstance() as Driver).connect(pool.url, props)
+        if (!ret) throw new RuntimeException("JDBC driver ${pool.driverClassName} did not accept the configured URL.")
+        return ret
+    }
 
     /**
      * All Tomcat pools reachable from Spring-managed DataSource beans, keyed by bean name.
@@ -176,7 +243,7 @@ class ConnectionPoolMonitoringService extends BaseService {
     }
 
     void clearCaches() {
-        this._snapshots.clear()
+        _snapshots.clear()
         super.clearCaches()
     }
 
