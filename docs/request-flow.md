@@ -146,8 +146,8 @@ before any controller action executes.
 The interceptor's `before()` method:
 
 1. **Skips WebSocket handshakes and actuator endpoints** — WebSocket requests are identified by
-   both the `upgrade: websocket` header and the configured WebSocket URI path, on a request that is
-   not mapped to a controller. These have their own security.
+   both the `upgrade: websocket` header and the configured WebSocket URI path. Neither is skipped
+   if the request is mapped to a controller. These have their own security.
 2. **Resolves the controller action** — Looks up the `Method` object for the requested action. If
    the method doesn't exist, throws `NotFoundException` (404).
 3. **Evaluates access annotations** — Checks the method first, then the class, for one of the
@@ -230,6 +230,6 @@ never hits your controller code, check:
 
 The `HoistInterceptor` explicitly skips WebSocket upgrade requests (matched by both the
 `upgrade: websocket` header and the configured WebSocket URI path) and `/actuator/` endpoints.
-A request that is mapped to a controller is never treated as a WebSocket upgrade, so its role check
-always runs. WebSocket security is handled separately by the WebSocket framework. Actuator endpoints
-should be secured at the deployment/infrastructure level.
+A request that is mapped to a controller is never skipped, so its role check always runs.
+WebSocket security is handled separately by the WebSocket framework. Actuator endpoints should be
+secured at the deployment/infrastructure level.

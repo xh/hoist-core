@@ -8,5 +8,5 @@
 
 * Fixed the authentication whitelist, which matched a request if its path ended with a whitelisted
   entry. The whole path below the context path must now match.
-* Fixed the WebSocket exemption in `HoistInterceptor`, which could skip the role check on a request
-  mapped to a controller.
+* Fixed the WebSocket and actuator exemptions in `HoistInterceptor`, which could skip the role
+  check on a request mapped to a controller.

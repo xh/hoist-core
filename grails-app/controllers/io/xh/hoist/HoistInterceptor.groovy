@@ -51,7 +51,8 @@ class HoistInterceptor implements LogSupport {
      */
     boolean before() {
         def req = getRequest()
-        if (isWebSocketHandshake(req) || isActuator(req) ) {
+        // Exempt only requests with no controller, so the role check always runs for a controller.
+        if (!controllerClass && (isWebSocketHandshake(req) || isActuator(req))) {
             return true
         }
 
@@ -94,7 +95,7 @@ class HoistInterceptor implements LogSupport {
     private boolean isWebSocketHandshake(HttpServletRequest req) {
         def upgradeHeader = req?.getHeader('upgrade'),
             uri = req?.requestURI
-        !controllerClass && upgradeHeader == 'websocket' && uri?.endsWith(HoistWebSocketConfigurer.WEBSOCKET_PATH)
+        upgradeHeader == 'websocket' && uri?.endsWith(HoistWebSocketConfigurer.WEBSOCKET_PATH)
     }
 
     private boolean isActuator(HttpServletRequest req) {

@@ -24,7 +24,7 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         loginAs(new TestUser('bob'))
     }
 
-    def 'role check runs for a controller at #uri with the Upgrade header'() {
+    def 'role check runs for a controller at #uri, even with the Upgrade header'() {
         given:
         mapToController(contextPath, uri)
         request.addHeader('Upgrade', 'websocket')
@@ -45,6 +45,7 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         contextPath | uri
         ''          | '/orders/list/xhWebSocket'
         '/app'      | '/app/orders/list/xhWebSocket'
+        ''          | '/actuator/..;/configAdmin/lookupData'
     }
 
     def 'WebSocket handshake at #uri passes'() {
