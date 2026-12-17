@@ -33,7 +33,7 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
     }
 
     static class TokenAuthenticationService extends SessionOnlyAuthenticationService {
-        List<String> tokenPaths = ['/api', '/data/feed/']
+        List<String> tokenPaths = ['/api', '/data/feed/', '/größe']
         Closure<HoistUser> hook = { null }
 
         protected HoistUser authenticateToken(HttpServletRequest request) { hook(request) }
@@ -69,6 +69,7 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
         '//api/orders'       | true
         '/data/feed'         | true
         '/data/feed/x'       | true
+        '/gr%C3%B6%C3%9Fe'   | true
         '/data'              | false
         '/apiary'            | false
         '/orders/api'        | false
@@ -139,10 +140,50 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
         reason                       | status | hook
         'returns no user'            | 401    | { null }
         'returns an inactive user'   | 403    | { new TestUser('bob').tap { active = false } }
+        'returns an unknown user'    | 401    | { new TestUser('carol') }
         'finds the token invalid'    | 401    | { throw new NotAuthenticatedException() }
         'finds the token lacks scope' | 403   | { throw new NotAuthorizedException() }
         'fails'                      | 500    | { throw new IllegalStateException('bug') }
         'cannot reach its provider'  | 500    | { throw new ExternalHttpException('down', null) }
+    }
+
+    def 'a whitelisted path under a token path still needs a token'() {
+        given:
+        service.tokenPaths = ['/xh']
+
+        expect:
+        !service.allowRequest(request('/xh/version'), response)
+        response.status == 401
+    }
+
+    def 'a path with a dot segment is refused if the app has token paths: #uri'() {
+        given:
+        service.hook = { new TestUser('bob') }
+        def req = request(uri)
+        req.session = sessionFor('alice')
+        identityService.installIdentityFromRequest(req)
+
+        expect:
+        !service.allowRequest(req, response)
+        response.status == 400
+
+        when:
+        service.tokenPaths = []
+        identityService.installIdentityFromRequest(req)
+
+        then:
+        service.allowRequest(req, new MockHttpServletResponse())
+
+        where:
+        uri << ['/open/../api/orders', '/api/../open', '/open/%2e%2e/api', '/open/..;v=1/api', '/./api/orders', '/api/..']
+    }
+
+    def 'a path with dots inside a segment is allowed'() {
+        given:
+        service.hook = { new TestUser('bob') }
+
+        expect:
+        service.allowRequest(request('/api/v1..2/file.txt'), response)
     }
 
     def 'only request attributes set by the hook are recorded'() {
@@ -175,7 +216,7 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
 
     def 'admin stats show the token paths, for comparison across instances'() {
         expect:
-        service.adminStats.tokenPaths == ['/api', '/data/feed/']
+        service.adminStats.tokenPaths == service.tokenPaths
         service.comparableAdminStats.contains('tokenPaths')
     }
 

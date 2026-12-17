@@ -21,6 +21,7 @@ import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 
 import static java.util.Collections.emptyMap
+import static org.apache.hc.core5.http.HttpStatus.SC_BAD_REQUEST
 import static org.apache.hc.core5.http.HttpStatus.SC_SERVER_ERROR
 
 
@@ -33,7 +34,7 @@ import static org.apache.hc.core5.http.HttpStatus.SC_SERVER_ERROR
 @CompileStatic
 abstract class BaseAuthenticationService extends BaseService {
 
-    private static final UrlPathHelper urlPathHelper = new UrlPathHelper()
+    private static final UrlPathHelper urlPathHelper = new UrlPathHelper(defaultEncoding: 'UTF-8')
 
     IdentityService identityService
 
@@ -101,7 +102,7 @@ abstract class BaseAuthenticationService extends BaseService {
      * Do not call setUser() from this method. The returned user applies to this request only.
      *
      * @return the authenticated user, which `UserService.find()` must also resolve by username. Hoist
-     *      refuses a null user with a 401, and an inactive user with a 403.
+     *      refuses a null or unresolved user with a 401, and an inactive user with a 403.
      */
     protected HoistUser authenticateToken(HttpServletRequest request) {
         return null
@@ -146,6 +147,8 @@ abstract class BaseAuthenticationService extends BaseService {
      */
     boolean allowRequest(HttpServletRequest request, HttpServletResponse response) {
         try {
+            if (tokenPaths) ensureNoDotSegments(request)
+
             if (isTokenRequest(request)) {
                 completeTokenAuthentication(request)
                 return true
@@ -244,12 +247,20 @@ abstract class BaseAuthenticationService extends BaseService {
 
         if (!user) throw new NotAuthenticatedException()
         ensureActive(user)
+        if (!Utils.userService.find(user.username)) throw new NotAuthenticatedException()
 
         def identity = new HoistIdentity(user.username, user.username),
             newAttributes = request.attributeNames.toSet() - priorAttributes
         new TokenAuthentication(identity, newAttributes.collectEntries { [it, request.getAttribute(it)] })
             .markRequest(request)
         identityService.installThreadIdentity(identity)
+    }
+
+    // Tomcat resolves these to pick a servlet, so such a path could be served from across a token path's boundary.
+    private void ensureNoDotSegments(HttpServletRequest request) {
+        if (urlPathHelper.getRequestUri(request).tokenize('/').any { it == '.' || it == '..' }) {
+            throw new HttpException('Request path has a dot segment.', null, SC_BAD_REQUEST)
+        }
     }
 
     private void ensureActive(HoistUser user) {

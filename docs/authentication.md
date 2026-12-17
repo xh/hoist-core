@@ -217,11 +217,12 @@ Hoist checks these paths before it looks at a session or the whitelist:
   any instance in the cluster can serve it.
 - A prefix matches whole segments of the decoded path, below the context path. `/api` covers `/api`
   and `/api/orders`, but not `/apiary`.
+- In an app with token paths, any request whose path has a `.` or `..` segment returns a 400.
 - A null user returns a 401 and an inactive user returns a 403. An exception returns its own status,
   with an empty body. Any exception that is not an `HttpException` returns a 500, so convert the
   exceptions of a token library. A failed `JSONClient` call to an identity provider passes on the
   provider's status, such as a 404, unless you convert it.
-- `UserService.find()` must resolve the username of the returned user.
+- `UserService.find()` must resolve the username of the returned user, or Hoist returns a 401.
 - Impersonation does not apply. An attempt to start it, to call `setUser()`, or to log out, throws.
 
 Set `tokenPaths` as a property or in the constructor. Hoist reads it before `init()` runs.

@@ -46,6 +46,7 @@ import java.net.http.WebSocketHandshakeException
 import java.util.concurrent.BlockingQueue
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
 
@@ -93,16 +94,21 @@ class HoistWebSocketEndpointSpec extends HoistSpec {
 
     static class TestHandler extends TextWebSocketHandler {
         BlockingQueue<Map> events = new LinkedBlockingQueue<>()
+        List<WebSocketSession> sessions = new CopyOnWriteArrayList<>()
         volatile WebSocketSession session
 
         void afterConnectionEstablished(WebSocketSession session) {
             this.session = session
+            sessions << session
             note('open', session)
         }
 
         protected void handleTextMessage(WebSocketSession session, TextMessage message) {
             if (message.payload.startsWith('send:')) {
                 session.sendMessage(new TextMessage('x' * (message.payload - 'send:').toInteger()))
+            } else if (message.payload.startsWith('broadcast:')) {
+                def broadcast = new TextMessage('x' * (message.payload - 'broadcast:').toInteger())
+                sessions.each { it.sendMessage(broadcast) }
             } else if (message.payload == 'close') {
                 session.close(new CloseStatus(4401, 'Expired'))
                 note('afterClose', session)
@@ -196,6 +202,8 @@ class HoistWebSocketEndpointSpec extends HoistSpec {
         get('/open/whoami', [Cookie: cookie]).body() == 'alice|null'
         get('/api/whoami', [Cookie: cookie]).statusCode() == 401
         get('/%61pi/whoami', [Cookie: cookie]).statusCode() == 401
+        get('/open/../api/whoami', [Cookie: cookie]).statusCode() == 400
+        get('/api/../open/whoami', [Authorization: 'Bearer good']).statusCode() == 400
         get('/api/whoami', [Cookie: cookie, Authorization: 'Bearer bad']).statusCode() == 401
         get('/api/whoami', [Cookie: cookie, Authorization: 'Bearer good']).body() == 'bob|client1'
 
@@ -331,6 +339,42 @@ class HoistWebSocketEndpointSpec extends HoistSpec {
         !client.messages.contains('dropped')
         soon.eventually { assert !sender.alive }
         nextEvent().type == 'closed'
+    }
+
+    def 'a send limit passed in a callback of #caller closes only the stalled session, once its send ends'() {
+        given:
+        endpoint.bufferSizeLimitBytes = 1000
+        start()
+        def stalled = connect(paused: true)
+        nextEvent()
+        def session = endpoint.handler.session as ConcurrentWebSocketSessionDecorator,
+            healthy = connect()
+        nextEvent()
+        Thread.startDaemon { session.sendMessage(new TextMessage('x' * 30_000_000)) }
+        new PollingConditions(timeout: 5).eventually { assert session.timeSinceSendStarted > 0 }
+
+        when:
+        def socket = (caller == 'the stalled client' ? stalled : healthy).socket
+        socket.sendText(message, true).get(5, SECONDS)
+        socket.sendText('hello', true).get(5, SECONDS)
+
+        then: 'the calling session stays open, and its callbacks go on'
+        nextEvent() == [type: 'message', user: 'bob', clientId: 'client1', data: 5]
+        !session.open
+        !stalled.closed.done
+
+        when:
+        stalled.socket.request(1)
+
+        then:
+        stalled.closed.get(5, SECONDS) == CloseStatus.SESSION_NOT_RELIABLE.code
+        stalled.messages.any { it.length() == 30_000_000 }
+        !healthy.closed.done
+
+        where:
+        caller               | message
+        'another client'     | 'broadcast:2000'
+        'the stalled client' | 'send:2000'
     }
 
     def 'a send to a stalled client ends at the time limit, and closes the session'() {

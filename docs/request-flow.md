@@ -150,7 +150,8 @@ The interceptor's `before()` method:
 1. **Checks `@TokenOnly`** — Throws `NotAuthenticatedException` (401) if the controller has this
    annotation and the request was not authenticated by token.
 2. **Skips WebSocket handshakes and actuator endpoints** — WebSocket requests are identified by
-   both the `upgrade: websocket` header and the configured WebSocket URI path. Neither is skipped
+   the `upgrade: websocket` header, plus either the configured WebSocket URI path or an accepted
+   token, as for an [app endpoint](./websocket.md#app-websocket-endpoints). Neither is skipped
    if the request is mapped to a controller. These have their own security.
 3. **Resolves the controller action** — Looks up the `Method` object for the requested action. If
    the method doesn't exist, throws `NotFoundException` (404).

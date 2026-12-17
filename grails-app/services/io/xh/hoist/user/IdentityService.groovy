@@ -29,7 +29,8 @@ import org.springframework.web.socket.WebSocketSession
  * token, which have none - see {@link BaseAuthenticationService#getTokenPaths}. Accessors read from
  * a per-thread {@link HoistIdentity} cache installed explicitly at each thread entry point:
  * {@link io.xh.hoist.HoistFilter} (HTTP request), {@link io.xh.hoist.websocket.HoistWebSocketHandler}
- * (WS lifecycle callbacks), {@link io.xh.hoist.HoistPromiseFactory} (async {@code task} workers),
+ * and {@link io.xh.hoist.websocket.HoistWebSocketEndpointHandler} (WS lifecycle callbacks),
+ * {@link io.xh.hoist.HoistPromiseFactory} (async {@code task} workers),
  * and {@link io.xh.hoist.cluster.ClusterTask} (cluster RPC). Mutating operations
  * ({@link #login}, {@link #logout}, {@link #impersonate}, {@link #endImpersonate},
  * {@link #noteUserAuthenticated}) update the session and the cache together.

@@ -114,6 +114,23 @@ class IdentityServiceSpec extends Specification implements ServiceUnitTest<Ident
         e.message.contains('outside the context of a request')
     }
 
+    def 'impersonation is refused on a token request, and leaves its session alone'() {
+        given:
+        service.noteUserAuthenticated(request, testUserService.find('admin'))
+        authService.tokenPaths = ['/api']
+        request.requestURI = '/api/orders'
+
+        when:
+        service.impersonate('bob')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('token-authenticated')
+        service.username == 'admin'
+        (session.getAttribute('xhIdentity') as HoistIdentity).username == 'admin'
+        testTrackService.tracked.isEmpty()
+    }
+
     def 'switching targets ends the previous impersonation first'() {
         given:
         loginAs('admin')

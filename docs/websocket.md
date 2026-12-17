@@ -243,7 +243,9 @@ Keep in mind:
   One slow client can delay every client behind it in a broadcast loop, so send from separate threads.
 - If a session passes a send limit, `sendMessage()` throws `SessionLimitExceededException`. From then
   on `isOpen()` is false and Hoist drops new messages without an error. The session closes when the
-  send in progress completes or times out.
+  send in progress completes or times out. In a broadcast loop, catch the exception for each session,
+  or it ends the loop.
+- Hoist does not ping or expire idle sockets. If the app keeps state per socket, it should do so.
 - A Grails URL mapping takes priority over an endpoint. If `/api/orders/$id` maps to a controller
   action, a socket at `/api/orders/feed` is never reached.
 - A socket lives on one instance. To send from another instance, use `ClusterUtils` to run the send

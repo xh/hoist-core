@@ -157,11 +157,13 @@ WebSockets. An entry is an origin or a Spring origin pattern:
 allowedOrigins: https://portal.example.com, https://*.example.org:[8080,8081]
 ```
 
-A YAML list also works. If the config is not set or is blank, any origin is allowed. When set, it replaces
-`grails.cors.allowedOriginPatterns`. It does not replace `grails.cors.allowedOrigins`, or an
-`allowedOrigins` entry under `grails.cors.mappings`. CORS also allows those origins, so remove them
-from an app that uses this config. `RuntimeConfig.defaultConfig()` applies it to CORS, so the app's
-`runtime.groovy` must call that method. A request with no `Origin` header is not affected.
+A YAML block list also works. In an inline list (`[a, b]`), quote any entry that has a port pattern,
+or YAML parses it as a map and that origin is refused. If the config is not set or is blank, any
+origin is allowed. When set, it replaces `grails.cors.allowedOriginPatterns`. It does not replace
+`grails.cors.allowedOrigins`, or an `allowedOrigins` entry under `grails.cors.mappings`. CORS also
+allows those origins, so remove them from an app that uses this config.
+`RuntimeConfig.defaultConfig()` applies it to CORS, so the app's `runtime.groovy` must call that
+method. A request with no `Origin` header is not affected.
 
 List the app's own public origin too if a proxy terminates TLS or changes the host. The server then
 sees the app's own client as a cross-origin caller, unless it processes forwarded headers. Set the

@@ -8,6 +8,7 @@
 package io.xh.hoist.websocket
 
 import groovy.transform.CompileStatic
+import io.xh.hoist.log.LogSupport
 import io.xh.hoist.security.TokenAuthentication
 import io.xh.hoist.user.IdentityService
 import jakarta.websocket.Session
@@ -35,7 +36,7 @@ import static org.springframework.web.socket.CloseStatus.SESSION_NOT_RELIABLE
  * @internal - not for application use
  */
 @CompileStatic
-class HoistWebSocketEndpointHandler extends WebSocketHandlerDecorator implements HandshakeInterceptor {
+class HoistWebSocketEndpointHandler extends WebSocketHandlerDecorator implements HandshakeInterceptor, LogSupport {
 
     private static final String MANAGED_SESSION_KEY = 'xhManagedSession'
     private static final String TOMCAT_SEND_TIMEOUT_KEY = 'org.apache.tomcat.websocket.BLOCKING_SEND_TIMEOUT'
@@ -121,6 +122,9 @@ class HoistWebSocketEndpointHandler extends WebSocketHandlerDecorator implements
         identityService.installIdentityFromWebSocketSession(session)
         try {
             callback.call((session.attributes[MANAGED_SESSION_KEY] ?: session) as WebSocketSession)
+        } catch (SessionLimitExceededException e) {
+            // ManagedSession closes the session past its limit. If rethrown, Spring would close this one.
+            logWarn('A send passed a session limit', e)
         } finally {
             identityService.installThreadIdentity(priorIdentity)
         }
