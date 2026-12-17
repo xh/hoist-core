@@ -107,15 +107,14 @@ The filter performs three critical functions:
 
 2. **Authentication gating** — If the path is under one of the app's `tokenPaths`,
    `authenticationService.allowRequest()` calls `authenticateToken()` and ignores any session. See
-   [Token requests](./authentication.md#token-requests). For any other path, it first checks if
-   the request already has an authenticated user (`identityService.findAuthUser(request)`) **or**
-   if the request URI is whitelisted (`isWhitelist(request)`). Whitelisted endpoints — including
-   `/ping`,
-   `/xh/login`, `/xh/logout`, `/xh/ping`, `/xh/version`, and `/xh/authConfig` — are allowed
-   through without authentication. If neither condition is met, the filter calls
-   `completeAuthentication()` to attempt authentication. If `allowRequest()` returns `false`, the
-   request is halted (e.g., during an OAuth redirect). See [`authentication.md`](./authentication.md)
-   for details.
+   [Token requests](./authentication.md#token-requests). For any other path, it first checks if the
+   request already has an authenticated user (`identityService.findAuthUser(request)`) **or** if the
+   request path is whitelisted (`isWhitelist(request)`). The path below the context path must match
+   a whitelist entry exactly. Whitelisted endpoints (`/ping`, `/xh/login`, `/xh/logout`, `/xh/ping`,
+   `/xh/version`, and `/xh/authConfig` by default) are allowed through without authentication. If
+   neither condition is met, the filter calls `completeAuthentication()` to attempt authentication.
+   If `allowRequest()` returns `false`, the request is halted (e.g., during an OAuth redirect). See
+   [`authentication.md`](./authentication.md) for details.
 
 3. **Top-level exception handling** — Any uncaught exception from the rest of the request pipeline
    (e.g., `ensureRunning()` failures, Grails internals) is caught here and rendered as a JSON
@@ -151,8 +150,8 @@ The interceptor's `before()` method:
 1. **Checks `@TokenOnly`** — Throws `NotAuthenticatedException` (401) if the controller has this
    annotation and the request was not authenticated by token.
 2. **Skips WebSocket handshakes and actuator endpoints** — WebSocket requests are identified by
-   both the `upgrade: websocket` header and the configured WebSocket URI path. These have their
-   own security.
+   both the `upgrade: websocket` header and the configured WebSocket URI path. Neither is skipped
+   if the request is mapped to a controller. These have their own security.
 3. **Resolves the controller action** — Looks up the `Method` object for the requested action. If
    the method doesn't exist, throws `NotFoundException` (404).
 4. **Evaluates access annotations** — Checks the method first, then the class, for one of the
@@ -235,5 +234,6 @@ never hits your controller code, check:
 
 The `HoistInterceptor` explicitly skips WebSocket upgrade requests (matched by both the
 `upgrade: websocket` header and the configured WebSocket URI path) and `/actuator/` endpoints.
+A request that is mapped to a controller is never skipped, so its role check always runs.
 WebSocket security is handled separately by the WebSocket framework. Actuator endpoints should be
 secured at the deployment/infrastructure level.

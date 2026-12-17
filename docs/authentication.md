@@ -97,7 +97,7 @@ The app-facing contract:
 | `getClientConfig()` | empty map | Send auth config to the client before authentication |
 | `tokenPaths` | empty list | [Authenticate paths by token](#token-requests), with no session |
 | `authenticateToken(request)` | returns `null` (401) | Check the token of a request under `tokenPaths` |
-| `isWhitelist(request)` | suffix match on `whitelistURIs` | Apply custom whitelist logic |
+| `isWhitelist(request)` | exact match on `whitelistURIs` | Apply custom whitelist logic |
 
 #### `completeAuthentication()`
 
@@ -163,6 +163,10 @@ alias), `/xh/login`, `/xh/logout`, `/xh/version`, and `/xh/authConfig`. Subclass
 entries in their constructor or `init()`. The list deliberately excludes the client's
 `authStatus` check URI - SSO apps need that request to reach `completeAuthentication()` so
 they can install a user on the session.
+
+Each entry is a full path below the app's context path, such as `/webhooks/trigger`. The default
+`isWhitelist()` compares the whole path, so `/trigger` does not match a request for
+`/webhooks/trigger`.
 
 #### Token requests
 

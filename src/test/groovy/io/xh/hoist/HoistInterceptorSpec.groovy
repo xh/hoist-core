@@ -9,6 +9,7 @@ package io.xh.hoist
 
 import grails.core.GrailsControllerClass
 import grails.testing.web.interceptor.InterceptorUnitTest
+import io.xh.hoist.admin.ConfigAdminController
 import io.xh.hoist.exception.NotAuthenticatedException
 import io.xh.hoist.exception.NotAuthorizedException
 import io.xh.hoist.exception.NotFoundException
@@ -17,11 +18,14 @@ import io.xh.hoist.security.AccessRequiresRole
 import io.xh.hoist.security.TokenAuthentication
 import io.xh.hoist.security.TokenOnly
 import io.xh.hoist.test.HoistUnitTest
+import io.xh.hoist.test.fakes.TestUser
 import io.xh.hoist.user.HoistIdentity
-import org.grails.web.util.GrailsApplicationAttributes
+import org.grails.core.DefaultGrailsControllerClass
 import spock.lang.Specification
 
-/** Tests the {@link TokenOnly} check and WebSocket handling of {@link HoistInterceptor}. */
+import static org.grails.web.util.GrailsApplicationAttributes.GRAILS_CONTROLLER_CLASS
+
+/** Tests the {@link TokenOnly} check, role checks and WebSocket handling of {@link HoistInterceptor}. */
 class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<HoistInterceptor>, HoistUnitTest {
 
     @TokenOnly
@@ -131,16 +135,86 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         interceptor.before()
     }
 
+    def 'role check runs for a controller at #uri, even with the Upgrade header'() {
+        given:
+        loginAs(new TestUser('bob'))
+        mapToController(contextPath, uri)
+        request.addHeader('Upgrade', 'websocket')
+
+        when:
+        interceptor.before()
+
+        then:
+        thrown(NotAuthorizedException)
+
+        when:
+        loginAs(new TestUser('admin', ['HOIST_ADMIN_READER']))
+
+        then:
+        interceptor.before()
+
+        where:
+        contextPath | uri
+        ''          | '/orders/list/xhWebSocket'
+        '/app'      | '/app/orders/list/xhWebSocket'
+        ''          | '/actuator/..;/configAdmin/lookupData'
+    }
+
+    def 'WebSocket handshake at #uri passes'() {
+        given:
+        mapToNoController(contextPath, uri)
+        request.addHeader('Upgrade', 'websocket')
+
+        expect:
+        interceptor.before()
+
+        where:
+        contextPath | uri
+        ''          | '/xhWebSocket'
+        '/app'      | '/app/xhWebSocket'
+    }
+
+    def 'request at the WebSocket path without the Upgrade header is not found'() {
+        given:
+        mapToNoController('', '/xhWebSocket')
+
+        when:
+        interceptor.before()
+
+        then:
+        thrown(NotFoundException)
+    }
+
+    def 'actuator request passes'() {
+        given:
+        mapToNoController('', '/actuator/health')
+
+        expect:
+        interceptor.before()
+    }
+
     //-------------------
     // Implementation
     //-------------------
     private void route(Class controller, String action, String uri) {
         request.requestURI = uri
-        request.setAttribute(GrailsApplicationAttributes.GRAILS_CONTROLLER_CLASS, Stub(GrailsControllerClass) { getClazz() >> controller })
+        request.setAttribute(GRAILS_CONTROLLER_CLASS, Stub(GrailsControllerClass) { getClazz() >> controller })
         webRequest.actionName = action
     }
 
     private void markRequest() {
         new TokenAuthentication(new HoistIdentity('bob', 'bob'), [:]).markRequest(request)
+    }
+
+    private void mapToController(String contextPath, String uri) {
+        mapToNoController(contextPath, uri)
+        request.setAttribute(GRAILS_CONTROLLER_CLASS, new DefaultGrailsControllerClass(ConfigAdminController))
+        webRequest.controllerName = 'configAdmin'
+        webRequest.actionName = 'lookupData'
+    }
+
+    private void mapToNoController(String contextPath, String uri) {
+        request.contextPath = contextPath
+        request.requestURI = uri
     }
 }

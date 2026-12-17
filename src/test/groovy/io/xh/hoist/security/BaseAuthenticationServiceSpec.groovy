@@ -39,6 +39,10 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
         protected HoistUser authenticateToken(HttpServletRequest request) { hook(request) }
     }
 
+    static class WhitelistAuthenticationService extends SessionOnlyAuthenticationService {
+        WhitelistAuthenticationService() { whitelistURIs.push('/custom/open') }
+    }
+
     TokenAuthenticationService service = new TokenAuthenticationService()
     MockHttpServletResponse response = new MockHttpServletResponse()
 
@@ -213,6 +217,31 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
     }
 
     //-------------------
+    // Whitelist
+    //-------------------
+    def 'requests for #path below context path "#contextPath" need no user'() {
+        expect:
+        statusFor(contextPath, path) == 200
+
+        where:
+        [contextPath, path] << [
+            ['', '/app', '/xh'],
+            ['/ping', '/xh/login', '/xh/logout', '/xh/ping', '/xh/version', '/xh/authConfig', '/custom/open']
+        ].combinations()
+    }
+
+    def 'requests for #path below context path "#contextPath" need a user'() {
+        expect:
+        statusFor(contextPath, path) == 401
+
+        where:
+        [contextPath, path] << [
+            ['', '/app', '/ping', '/xh'],
+            ['/orders/list', '/orders/list/ping', '/foo/xh/login', '/proxy/x/ping', '/x/custom/open', '/xh/pings']
+        ].combinations()
+    }
+
+    //-------------------
     // Implementation
     //-------------------
     private void useService(BaseAuthenticationService svc) {
@@ -229,5 +258,17 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
         identityService.noteUserAuthenticated(req, new TestUser(username))
         identityService.installThreadIdentity(null)
         req.session
+    }
+
+    private int statusFor(String contextPath, String path) {
+        def request = new MockHttpServletRequest('GET', contextPath + path),
+            response = new MockHttpServletResponse(),
+            service = new WhitelistAuthenticationService()
+        request.contextPath = contextPath
+        useService(service)
+
+        boolean allowed = service.allowRequest(request, response)
+        assert allowed == (response.status == 200)
+        return response.status
     }
 }

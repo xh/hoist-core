@@ -205,13 +205,14 @@ abstract class BaseAuthenticationService extends BaseService {
      * required auth URIs are included.
      */
     protected boolean isWhitelist(HttpServletRequest request) {
-        def uri = request.requestURI
-        return whitelistURIs.any { uri.endsWith(it) }
+        def path = request.requestURI - request.contextPath
+        return whitelistURIs.contains(path)
     }
 
     /**
-     * Full URIs that should not require authentication. These are Hoist endpoints called in the
-     * process of auth, or from which we wish to always return data.
+     * Full paths, below the context path, that should not require authentication. A request must
+     * match an entry exactly. These are Hoist endpoints called in the process of auth, or from
+     * which we wish to always return data.
      *
      * Note that this deliberately does *not* contain the authStatus check URI. We do not whitelist
      * that URI as otherwise SSO-based apps will not have a first shot at installing a user on the

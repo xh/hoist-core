@@ -61,7 +61,8 @@ class HoistInterceptor implements LogSupport {
             throw new NotAuthenticatedException('This endpoint requires a token.')
         }
 
-        if (isWebSocketHandshake(req) || isActuator(req) ) {
+        // Exempt only requests with no controller, so the role check always runs for a controller.
+        if (!controllerClass && (isWebSocketHandshake(req) || isActuator(req))) {
             return true
         }
 
@@ -109,9 +110,7 @@ class HoistInterceptor implements LogSupport {
 
     // Served by a HoistWebSocketEndpoint, which has no controller.
     private boolean isEndpointHandshake(HttpServletRequest req) {
-        !controllerClass &&
-            'websocket'.equalsIgnoreCase(req?.getHeader('upgrade')) &&
-            TokenAuthentication.find(req)
+        'websocket'.equalsIgnoreCase(req?.getHeader('upgrade')) && TokenAuthentication.find(req)
     }
 
     private boolean isActuator(HttpServletRequest req) {
