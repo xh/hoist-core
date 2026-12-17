@@ -8,6 +8,7 @@
 package io.xh.hoist.export
 
 import grails.testing.services.ServiceUnitTest
+import io.xh.hoist.exception.RoutineRuntimeException
 import io.xh.hoist.test.HoistUnitTest
 import org.apache.poi.ss.usermodel.CellType
 import org.apache.poi.xssf.usermodel.XSSFSheet
@@ -151,6 +152,177 @@ class GridExportImplServiceSpec extends Specification implements ServiceUnitTest
     }
 
     //-------------------
+    // Workbooks
+    //-------------------
+    def 'a workbook renders one sheet per entry, in order, each with its own type'() {
+        when:
+        def wb = workbookOf(service.renderWorkbook([
+            sheetSpec('Positions', 'excelTable'),
+            sheetSpec('Trades', 'excel'),
+            sheetSpec('Risk', 'excelTable')
+        ]))
+
+        then:
+        sheetNames(wb) == ['Positions', 'Trades', 'Risk']
+        wb.getSheet('Trades').tables.isEmpty()
+        wb.getSheet('Positions').getRow(1).getCell(1).numericCellValue == 10d
+        wb.getSheet('Trades').paneInformation.horizontalSplitPosition == 1
+    }
+
+    def 'each table in a workbook has a unique name and id'() {
+        when:
+        def wb = workbookOf(service.renderWorkbook([
+            sheetSpec('Positions', 'excelTable'),
+            sheetSpec('Trades', 'excel'),
+            sheetSpec('Risk', 'excelTable')
+        ]))
+        def tables = [wb.getSheet('Positions'), wb.getSheet('Risk')].collect { it.tables[0].CTTable }
+
+        then:
+        tables*.name == ['ExportTable1', 'ExportTable3']
+        tables*.displayName == ['ExportTable1', 'ExportTable3']
+        tables*.id == [1L, 3L]
+    }
+
+    def 'sheet names are made safe for Excel and unique, ignoring case'() {
+        given:
+        def longName = 'A' * 40
+
+        when:
+        def wb = workbookOf(service.renderWorkbook(
+            ['P&L: [Daily]?', 'Sales', 'SALES', '', null, longName, longName].collect { sheetSpec(it) }
+        ))
+
+        then:
+        sheetNames(wb) == [
+            'P&L   Daily  ',
+            'Sales',
+            'SALES (2)',
+            'Sheet 4',
+            'Sheet 5',
+            'A' * 31,
+            ('A' * 27) + ' (2)'
+        ]
+    }
+
+    def 'a sheet takes its tabColor, and a sheet without one keeps the default'() {
+        when:
+        def wb = workbookOf(service.renderWorkbook([
+            sheetSpec('Positions') + [tabColor: '#4472C4'],
+            sheetSpec('Trades') + [tabColor: ' #ed7d31 '],
+            sheetSpec('Notes') + [tabColor: '']
+        ]))
+        def tabColor = { String name -> wb.getSheet(name).CTWorksheet.sheetPr?.tabColor?.rgb?.encodeHex()?.toString() }
+
+        then:
+        tabColor('Positions').endsWith('4472c4')
+        tabColor('Trades').endsWith('ed7d31')
+        tabColor('Notes') == null
+    }
+
+    def 'a tabColor that is not a hex colour is rejected'() {
+        when:
+        service.renderWorkbook([sheetSpec('Positions') + [tabColor: 'blue']])
+
+        then:
+        def e = thrown(RoutineRuntimeException)
+        e.message.contains('tabColor')
+    }
+
+    def 'sheets share cell styles, so the workbook holds one copy of each'() {
+        when:
+        def one = workbookOf(service.renderWorkbook([sheetSpec('A')]))
+        def three = workbookOf(service.renderWorkbook([sheetSpec('A'), sheetSpec('B'), sheetSpec('C')]))
+
+        then:
+        three.numCellStyles == one.numCellStyles
+    }
+
+    def 'sheets with no data rows are skipped, and a workbook with none renders nothing'() {
+        given:
+        def headerOnly = sheetSpec('Empty') + [rows: [[data: ['Name', 'Qty'], depth: 0]]]
+
+        expect:
+        sheetNames(workbookOf(service.renderWorkbook([sheetSpec('Positions'), headerOnly]))) == ['Positions']
+        service.renderWorkbook([headerOnly]) == null
+
+        when:
+        service.getBytesForRender(filename: 'r', sheets: [headerOnly])
+
+        then:
+        thrown(RoutineRuntimeException)
+    }
+
+    def 'a workbook rejects a CSV sheet'() {
+        when:
+        service.renderWorkbook([sheetSpec('Positions'), sheetSpec('Trades', 'csv')])
+
+        then:
+        def e = thrown(RoutineRuntimeException)
+        e.message.contains('csv')
+    }
+
+    def 'a workbook over the streaming threshold streams every sheet, even sheets under it alone'() {
+        given: 'each sheet has 8 cells, under the threshold alone, but 16 together'
+        testConfigService.set('xhExportConfig', [streamingCellThreshold: 10])
+
+        when:
+        def wb = workbookOf(service.renderWorkbook([sheetSpec('First'), sheetSpec('Second')]))
+
+        then: 'no sheet has a table, and each keeps its values'
+        wb.getSheet('First').tables.isEmpty()
+        wb.getSheet('Second').tables.isEmpty()
+        wb.getSheet('Second').getRow(1).getCell(1).numericCellValue == 10d
+        wb.getSheet('Second').paneInformation.horizontalSplitPosition == 1
+
+        and: 'sheets keep the order given, and the workbook opens on the first'
+        sheetNames(wb) == ['First', 'Second']
+        wb.activeSheetIndex == 0
+    }
+
+    def 'a null streaming threshold streams every sheet, as it did before workbooks'() {
+        given:
+        testConfigService.set('xhExportConfig', [streamingCellThreshold: null])
+
+        when:
+        def single = sheetOf(service.getBytesForRender(type: 'excelTable', filename: 'r', rows: ROWS, meta: META).file)
+        def wb = workbookOf(service.renderWorkbook([sheetSpec('First'), sheetSpec('Second')]))
+
+        then:
+        single.tables.isEmpty()
+        wb.getSheet('First').tables.isEmpty()
+        wb.getSheet('Second').tables.isEmpty()
+    }
+
+    def 'null entries are skipped, and null input renders nothing'() {
+        expect:
+        sheetNames(workbookOf(service.renderWorkbook([null, sheetSpec('Positions')]))) == ['Positions']
+        service.renderWorkbook(null) == null
+    }
+
+    def 'tree records are outlined from their depth: roots at level 1, children at level 2'() {
+        when:
+        def sheet = workbookOf(service.renderWorkbook([sheetSpec('Tree')])).getSheet('Tree')
+
+        then:
+        (1..3).collect { sheet.getRow(it).CTRow.outlineLevel } == [1, 2, 1]
+    }
+
+    def 'getBytesForRender renders a sheets payload as an xlsx workbook, counted as one export'() {
+        given:
+        def countBefore = service.adminStats.exportCount
+
+        when:
+        def ret = service.getBytesForRender(filename: 'daily', sheets: [sheetSpec('Positions'), sheetSpec('Trades')])
+
+        then:
+        ret.contentType == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        ret.fileName == 'daily.xlsx'
+        sheetNames(workbookOf(ret.file)) == ['Positions', 'Trades']
+        service.adminStats.exportCount == countBefore + 1
+    }
+
+    //-------------------
     // CSV
     //-------------------
     def 'csv export quotes every value and doubles embedded quotes'() {
@@ -186,6 +358,29 @@ class GridExportImplServiceSpec extends Specification implements ServiceUnitTest
     // Helpers
     //-------------------
     private static XSSFSheet sheetOf(byte[] bytes) {
-        new XSSFWorkbook(new ByteArrayInputStream(bytes)).getSheet('Export')
+        workbookOf(bytes).getSheet('Export')
+    }
+
+    private static XSSFWorkbook workbookOf(byte[] bytes) {
+        new XSSFWorkbook(new ByteArrayInputStream(bytes))
+    }
+
+    private static List<String> sheetNames(XSSFWorkbook wb) {
+        (0..<wb.numberOfSheets).collect { wb.getSheetName(it) }
+    }
+
+    // A sheet as hoist-react's getExportSheet() builds it: headers at depth 0, records from depth 1.
+    private static Map sheetSpec(String name, String type = 'excelTable') {
+        [
+            name: name,
+            type: type,
+            meta: [[field: 'name', type: 'string'], [field: 'qty', type: 'int', format: '#,##0']],
+            rows: [
+                [data: ['Name', 'Qty'], depth: 0],
+                [data: ['East', '10'], depth: 1],
+                [data: ['NY', '6'], depth: 2],
+                [data: ['West', '3'], depth: 1]
+            ]
+        ]
     }
 }
