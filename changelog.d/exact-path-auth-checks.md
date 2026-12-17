@@ -6,7 +6,6 @@
 
 ### 🐞 Bug Fixes
 
-* Fixed the authentication whitelist, which matched a request if its path ended with a whitelisted
-  entry. The whole path below the context path must now match.
-* Fixed the WebSocket and actuator exemptions in `HoistInterceptor`, which could skip the role
-  check on a request mapped to a controller.
+* Fixed security issues in request authentication and authorization. Some crafted requests could
+  skip authentication, or skip the role check for a signed-in user. All apps should upgrade
+  promptly.
