@@ -241,8 +241,9 @@ Keep in mind:
   outlive its token, the app must close it at the token's expiry.
 - `sendMessage()` blocks its thread until the client has read the message, up to `sendTimeLimitMs`.
   One slow client can delay every client behind it in a broadcast loop, so send from separate threads.
-- If a session passes a send limit, `sendMessage()` closes it and throws
-  `SessionLimitExceededException`.
+- If a session passes a send limit, `sendMessage()` throws `SessionLimitExceededException`. From then
+  on `isOpen()` is false and Hoist drops new messages without an error. The session closes when the
+  send in progress completes or times out.
 - A Grails URL mapping takes priority over an endpoint. If `/api/orders/$id` maps to a controller
   action, a socket at `/api/orders/feed` is never reached.
 - A socket lives on one instance. To send from another instance, use `ClusterUtils` to run the send

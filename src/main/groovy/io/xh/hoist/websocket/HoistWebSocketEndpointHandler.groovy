@@ -26,6 +26,7 @@ import org.springframework.web.socket.server.HandshakeInterceptor
 
 import static io.xh.hoist.util.Utils.identityService
 import static org.springframework.http.HttpStatus.UNAUTHORIZED
+import static org.springframework.web.socket.CloseStatus.SESSION_NOT_RELIABLE
 
 /**
  * Wraps the handler of a {@link HoistWebSocketEndpoint}, to check and capture the identity of each
@@ -125,11 +126,21 @@ class HoistWebSocketEndpointHandler extends WebSocketHandlerDecorator implements
         }
     }
 
-    /** Closes the session at a send limit. Spring only throws, then silently drops every later message. */
+    /**
+     * Closes the session once a send passes a limit. Spring only throws, then silently drops every
+     * later message while the session stays open.
+     */
     private static class ManagedSession extends ConcurrentWebSocketSessionDecorator {
+
+        private volatile boolean pastLimit = false
 
         ManagedSession(WebSocketSession delegate, int sendTimeLimit, int bufferSizeLimit) {
             super(delegate, sendTimeLimit, bufferSizeLimit)
+        }
+
+        @Override
+        boolean isOpen() {
+            !pastLimit && super.isOpen()
         }
 
         @Override
@@ -137,12 +148,11 @@ class HoistWebSocketEndpointHandler extends WebSocketHandlerDecorator implements
             try {
                 super.sendMessage(message)
             } catch (SessionLimitExceededException e) {
-                try {
-                    close(e.status)
-                } catch (IOException closeException) {
-                    e.addSuppressed(closeException)
-                }
+                pastLimit = true
                 throw e
+            } finally {
+                // Closing during a send would leave its thread blocked until the send times out.
+                if (pastLimit && !timeSinceSendStarted) close(SESSION_NOT_RELIABLE)
             }
         }
     }

@@ -301,22 +301,50 @@ class HoistWebSocketEndpointSpec extends HoistSpec {
         identityService.username == 'alice'
     }
 
-    def 'a socket that exceeds its buffer limit is closed, and not left open and silent'() {
+    def 'a stalled client is closed at the buffer limit, once the send in progress ends'() {
         given:
         endpoint.bufferSizeLimitBytes = 1000
-        endpoint.sendTimeLimitMs = 5000
         start()
-        connect(paused: true)
+        def client = connect(paused: true)
         nextEvent()
-        def session = endpoint.handler.session as ConcurrentWebSocketSessionDecorator
-        Thread.startDaemon { try { session.sendMessage(new TextMessage('x' * 30_000_000)) } catch (Exception ignored) {} }
-        new PollingConditions(timeout: 5).eventually { assert session.timeSinceSendStarted > 0 }
+        def session = endpoint.handler.session as ConcurrentWebSocketSessionDecorator,
+            soon = new PollingConditions(timeout: 5),
+            sender = Thread.startDaemon { session.sendMessage(new TextMessage('x' * 30_000_000)) }
+        soon.eventually { assert session.timeSinceSendStarted > 0 }
 
         when:
         3.times { session.sendMessage(new TextMessage('y' * 600)) }
 
-        then:
+        then: 'the session takes no more messages, and leaves the send in progress alone'
         thrown(SessionLimitExceededException)
+        !session.open
+        sender.alive
+        !client.closed.done
+
+        when: 'the client starts to read again'
+        session.sendMessage(new TextMessage('dropped'))
+        client.socket.request(1)
+
+        then: 'it gets the message that was in progress, then a close, and the sender is released'
+        client.closed.get(5, SECONDS) == CloseStatus.SESSION_NOT_RELIABLE.code
+        client.messages.any { it.length() == 30_000_000 }
+        !client.messages.contains('dropped')
+        soon.eventually { assert !sender.alive }
+        nextEvent().type == 'closed'
+    }
+
+    def 'a send to a stalled client ends at the time limit, and closes the session'() {
+        given:
+        endpoint.sendTimeLimitMs = 1000
+        start()
+        connect(paused: true)
+        nextEvent()
+        def session = endpoint.handler.session,
+            sender = Thread.startDaemon { session.sendMessage(new TextMessage('x' * 30_000_000)) }
+
+        expect:
+        nextEvent().type == 'closed'
+        new PollingConditions(timeout: 5).eventually { assert !sender.alive }
         !session.open
     }
 
