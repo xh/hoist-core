@@ -46,7 +46,7 @@ class ManagedWebSocketSession extends ConcurrentWebSocketSessionDecorator {
             pastLimit = true
             throw e
         } finally {
-            // Closing during a send would leave its thread blocked until Tomcat's 20s timeout.
+            // Closing during a send would hold this thread ~50ms for Tomcat's write lock without ending the send.
             if (pastLimit && !timeSinceSendStarted) close(SESSION_NOT_RELIABLE)
         }
     }
