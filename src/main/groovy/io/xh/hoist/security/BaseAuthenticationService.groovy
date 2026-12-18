@@ -11,14 +11,17 @@ import io.xh.hoist.BaseService
 import io.xh.hoist.exception.HttpException
 import io.xh.hoist.exception.NotAuthenticatedException
 import io.xh.hoist.exception.NotAuthorizedException
+import io.xh.hoist.user.HoistIdentity
 import io.xh.hoist.user.HoistUser
 import io.xh.hoist.user.IdentityService
 import io.xh.hoist.util.Utils
+import org.springframework.web.util.UrlPathHelper
 
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 
 import static java.util.Collections.emptyMap
+import static org.apache.hc.core5.http.HttpStatus.SC_BAD_REQUEST
 import static org.apache.hc.core5.http.HttpStatus.SC_SERVER_ERROR
 
 
@@ -30,6 +33,8 @@ import static org.apache.hc.core5.http.HttpStatus.SC_SERVER_ERROR
  */
 @CompileStatic
 abstract class BaseAuthenticationService extends BaseService {
+
+    private static final UrlPathHelper urlPathHelper = new UrlPathHelper(defaultEncoding: 'UTF-8')
 
     IdentityService identityService
 
@@ -65,6 +70,43 @@ abstract class BaseAuthenticationService extends BaseService {
      * This layer will be assumed to be in the middle of a redirect or protocol based negotiation.
      */
     abstract protected boolean completeAuthentication(HttpServletRequest request, HttpServletResponse response)
+
+
+    /**
+     * Path prefixes whose requests are authenticated by {@link #authenticateToken} on every call,
+     * e.g. `['/api']`. Override to serve callers that present a token and hold no session.
+     *
+     * Hoist checks these paths ahead of all others. It ignores any session on the request, creates
+     * none, and never calls {@link #completeAuthentication}. A prefix matches whole segments of the
+     * decoded path, below the context path: `/api` covers `/api` and `/api/orders`, not `/apiary`.
+     *
+     * Annotate controllers mapped under these paths with {@link TokenOnly}.
+     *
+     * Must be available once this service is constructed. Do not set in `init()`.
+     */
+    List<String> getTokenPaths() {
+        return []
+    }
+
+    /**
+     * Authenticate a request under one of the {@link #getTokenPaths}, including the handshake of a
+     * {@link io.xh.hoist.websocket.HoistWebSocketEndpoint}.
+     *
+     * Throw `NotAuthenticatedException` for a missing or invalid token, or `NotAuthorizedException`
+     * for a valid token that does not permit this request. Any other `HttpException` returns its own
+     * status, including one from a failed call to an identity provider. Other exceptions return a 500.
+     *
+     * Implementations may set request attributes, e.g. the token's expiry, for use by controllers.
+     * For a WebSocket handshake, Hoist copies these to the attributes of the socket's session.
+     *
+     * Do not call setUser() from this method. The returned user applies to this request only.
+     *
+     * @return the authenticated user, which `UserService.find()` must also resolve by username. Hoist
+     *      refuses a null or unresolved user with a 401, and an inactive user with a 403.
+     */
+    protected HoistUser authenticateToken(HttpServletRequest request) {
+        return null
+    }
 
 
     /**
@@ -105,6 +147,13 @@ abstract class BaseAuthenticationService extends BaseService {
      */
     boolean allowRequest(HttpServletRequest request, HttpServletResponse response) {
         try {
+            if (tokenPaths) ensureNoDotSegments(request)
+
+            if (isTokenRequest(request)) {
+                completeTokenAuthentication(request)
+                return true
+            }
+
             if (identityService.authUser || isWhitelist(request)) {
                 return true
             }
@@ -121,7 +170,7 @@ abstract class BaseAuthenticationService extends BaseService {
         } catch (Throwable e) {
             // Do *not* render auth exception to unverified client. Log and return opaque response
             Utils.handleException(exception: e, logTo: this)
-            response.setStatus(e instanceof HttpException ? e.statusCode : SC_SERVER_ERROR)
+            response.setStatus((e instanceof HttpException ? e.statusCode : null) ?: SC_SERVER_ERROR)
             response.flushBuffer()
             return false
         }
@@ -134,10 +183,23 @@ abstract class BaseAuthenticationService extends BaseService {
      * Will throw an exception if the user presented is inactive.
      */
     protected void setUser(HttpServletRequest request, HoistUser user) {
-        if (!user.active) {
-            throw new NotAuthorizedException("'${user.username}' is not an active user.")
-        }
+        ensureActive(user)
         identityService.noteUserAuthenticated(request, user)
+    }
+
+    /** True if this request is under one of the {@link #getTokenPaths}. */
+    boolean isTokenRequest(HttpServletRequest request) {
+        // Same decoding as Grails' UrlMappingsHandlerMapping.
+        return tokenPaths && isTokenPath(urlPathHelper.getPathWithinApplication(request))
+    }
+
+    /** True if this decoded path, relative to the context path, is under one of the {@link #getTokenPaths}. */
+    boolean isTokenPath(String path) {
+        def segments = path.tokenize('/')
+        return tokenPaths.any {
+            def prefix = it.tokenize('/')
+            segments.take(prefix.size()) == prefix
+        }
     }
 
     /**
@@ -171,8 +233,39 @@ abstract class BaseAuthenticationService extends BaseService {
     ]
 
     @Override
-    Map getAdminStats() { [whitelistURIs: whitelistURIs] }
+    Map getAdminStats() { [whitelistURIs: whitelistURIs, tokenPaths: tokenPaths] }
 
     @Override
-    List<String> getComparableAdminStats() { ['whitelistURIs'] }
+    List<String> getComparableAdminStats() { ['whitelistURIs', 'tokenPaths'] }
+
+    //------------------------
+    // Implementation
+    //------------------------
+    private void completeTokenAuthentication(HttpServletRequest request) {
+        def priorAttributes = request.attributeNames.toSet(),
+            user = authenticateToken(request)
+
+        if (!user) throw new NotAuthenticatedException()
+        ensureActive(user)
+        if (!Utils.userService.find(user.username)) throw new NotAuthenticatedException()
+
+        def identity = new HoistIdentity(user.username, user.username),
+            newAttributes = request.attributeNames.toSet() - priorAttributes
+        new TokenAuthentication(identity, newAttributes.collectEntries { [it, request.getAttribute(it)] })
+            .markRequest(request)
+        identityService.installThreadIdentity(identity)
+    }
+
+    // Tomcat resolves these to pick a servlet, so such a path could be served from across a token path's boundary.
+    private void ensureNoDotSegments(HttpServletRequest request) {
+        if (urlPathHelper.getRequestUri(request).tokenize('/').any { it == '.' || it == '..' }) {
+            throw new HttpException('Request path has a dot segment.', null, SC_BAD_REQUEST)
+        }
+    }
+
+    private void ensureActive(HoistUser user) {
+        if (!user.active) {
+            throw new NotAuthorizedException("'${user.username}' is not an active user.")
+        }
+    }
 }

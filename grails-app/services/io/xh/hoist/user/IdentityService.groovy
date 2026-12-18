@@ -25,10 +25,12 @@ import org.springframework.web.socket.WebSocketSession
  * This service is *not* intended for override or customization at the application level.
  *
  * Implementation notes:
- * The session is the durable source of truth for identity, but accessors read from a per-thread
- * {@link HoistIdentity} cache installed explicitly at each thread entry point:
+ * The session is the durable source of truth for identity, other than for requests authenticated by
+ * token, which have none - see {@link BaseAuthenticationService#getTokenPaths}. Accessors read from
+ * a per-thread {@link HoistIdentity} cache installed explicitly at each thread entry point:
  * {@link io.xh.hoist.HoistFilter} (HTTP request), {@link io.xh.hoist.websocket.HoistWebSocketHandler}
- * (WS lifecycle callbacks), {@link io.xh.hoist.HoistPromiseFactory} (async {@code task} workers),
+ * and {@link io.xh.hoist.websocket.HoistWebSocketEndpointHandler} (WS lifecycle callbacks),
+ * {@link io.xh.hoist.HoistPromiseFactory} (async {@code task} workers),
  * and {@link io.xh.hoist.cluster.ClusterTask} (cluster RPC). Mutating operations
  * ({@link #login}, {@link #logout}, {@link #impersonate}, {@link #endImpersonate},
  * {@link #noteUserAuthenticated}) update the session and the cache together.
@@ -38,7 +40,8 @@ class IdentityService extends BaseService {
 
     final ThreadLocal<HoistIdentity> threadIdentity = new ThreadLocal<HoistIdentity>()
 
-    private static final String IDENTITY_KEY = 'xhIdentity'
+    /** @internal */
+    static final String IDENTITY_KEY = 'xhIdentity'
 
     BaseAuthenticationService authenticationService
     BaseUserService userService
@@ -169,6 +172,7 @@ class IdentityService extends BaseService {
      * Note SSO-based implementations of authenticationService will always return false.
      */
     boolean logout() {
+        ensureNotTokenRequest(currentRequest)
         if (authenticationService.logout()) {
             clearIdentity()
             return true
@@ -207,12 +211,13 @@ class IdentityService extends BaseService {
 
     /**
      * Install thread identity from the given request's existing session (does not create one).
+     * Installs none for a token request, whose session must be ignored.
      * Called by {@link io.xh.hoist.HoistFilter} at request entry.
      *
      * @internal - not for application use
      */
     void installIdentityFromRequest(HttpServletRequest request) {
-        def session = request?.getSession(false)
+        def session = isTokenRequest(request) ? null : request?.getSession(false)
         installThreadIdentity(session?.getAttribute(IDENTITY_KEY) as HoistIdentity)
     }
 
@@ -230,9 +235,20 @@ class IdentityService extends BaseService {
     // Implementation
     //----------------------
     private void setIdentity(String username, String authUsername, HttpServletRequest request = currentRequest) {
+        ensureNotTokenRequest(request)
         def identity = new HoistIdentity(username, authUsername)
         request.session[IDENTITY_KEY] = identity
         threadIdentity.set(identity)
+    }
+
+    private boolean isTokenRequest(HttpServletRequest request) {
+        request && authenticationService?.isTokenRequest(request)
+    }
+
+    private void ensureNotTokenRequest(HttpServletRequest request) {
+        if (isTokenRequest(request)) {
+            throw new RuntimeException('Cannot change the user of a token-authenticated request.')
+        }
     }
 
     private void clearIdentity() {

@@ -27,6 +27,7 @@ establishes *who* the user is, authorization determines *what* they can do.
 | `@AccessRequiresAnyRole` | `src/main/groovy/io/xh/hoist/security/` | Any-of-roles annotation |
 | `@AccessRequiresAllRoles` | `src/main/groovy/io/xh/hoist/security/` | All-of-roles annotation |
 | `@AccessAll` | `src/main/groovy/io/xh/hoist/security/` | Open access annotation |
+| `@TokenOnly` | `src/main/groovy/io/xh/hoist/security/` | Limits a controller to token requests |
 | `@Access` | `src/main/groovy/io/xh/hoist/security/` | Deprecated legacy annotation (equivalent to `@AccessRequiresAllRoles`) |
 
 ## Architecture
@@ -91,6 +92,12 @@ Allows any authenticated user, regardless of roles:
 @AccessAll
 def healthCheck() { /* ... */ }
 ```
+
+#### `@TokenOnly`
+
+Refuses (401) any request that the app did not authenticate by token. This is not an access
+annotation: use it on a controller class together with one of the above. See
+[Token requests](./authentication.md#token-requests).
 
 #### `@Access` (Deprecated)
 

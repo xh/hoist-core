@@ -46,7 +46,7 @@
             "mcpCategory": "concept",
             "viewerCategory": "core-framework",
             "description": "Authentication service contract and user identity.",
-            "keywords": ["BaseAuthenticationService", "BaseUserService", "HoistUser", "IdentityService", "HoistIdentity", "impersonation"]
+            "keywords": ["BaseAuthenticationService", "BaseUserService", "HoistUser", "IdentityService", "HoistIdentity", "impersonation", "tokenPaths", "TokenOnly"]
         },
         {
             "id": "docs/authorization.md",
@@ -150,7 +150,7 @@
             "mcpCategory": "package",
             "viewerCategory": "infrastructure",
             "description": "Cluster-aware server push to connected clients.",
-            "keywords": ["WebSocketService", "HoistWebSocketHandler", "HoistWebSocketChannel", "channel"]
+            "keywords": ["WebSocketService", "HoistWebSocketHandler", "HoistWebSocketChannel", "HoistWebSocketEndpoint", "channel"]
         },
         {
             "id": "docs/http-client.md",
