@@ -15,8 +15,8 @@ import io.xh.hoist.config.TypedConfigMap
 class WebSocketConfig extends TypedConfigMap {
 
     /**
-     * Time (milliseconds) a blocking send may wait before the underlying session is closed.
-     * Guards against slow/stuck clients holding server threads.
+     * Time (milliseconds) a send can take, while other messages wait behind it, before the
+     * session is closed.
      */
     Integer sendTimeLimitMs = 1000
 

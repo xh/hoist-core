@@ -48,11 +48,12 @@ class HoistWebSocketHandler extends TextWebSocketHandler {
     // Implementation
     //------------------------
     private static void withIdentity(WebSocketSession session, Closure block) {
+        def priorIdentity = identityService.threadIdentity.get()
         identityService.installIdentityFromWebSocketSession(session)
         try {
             block()
         } finally {
-            identityService.installThreadIdentity(null)
+            identityService.installThreadIdentity(priorIdentity)
         }
     }
 }
