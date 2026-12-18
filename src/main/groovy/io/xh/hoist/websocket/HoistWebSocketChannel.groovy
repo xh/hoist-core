@@ -79,7 +79,7 @@ class HoistWebSocketChannel implements JSONFormat, LogSupport {
     boolean sendMessage(TextMessage message) {
         try {
             session.sendMessage(message)
-            // A closing session drops messages without an error.
+            // recognize a limit breaking session that immediately closed.
             if (!session.open) return false
             sentMessageCount++
             lastSentTime = Instant.now()

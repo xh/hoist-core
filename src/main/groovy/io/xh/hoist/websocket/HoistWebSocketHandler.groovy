@@ -48,7 +48,6 @@ class HoistWebSocketHandler extends TextWebSocketHandler {
     // Implementation
     //------------------------
     private static void withIdentity(WebSocketSession session, Closure block) {
-        // Tomcat runs `afterConnectionClosed` on the thread that closes the session, which may have a user.
         def priorIdentity = identityService.threadIdentity.get()
         identityService.installIdentityFromWebSocketSession(session)
         try {
