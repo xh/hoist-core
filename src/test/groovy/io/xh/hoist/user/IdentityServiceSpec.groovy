@@ -28,10 +28,12 @@ class IdentityServiceSpec extends Specification implements ServiceUnitTest<Ident
         boolean loginResult = false
         boolean logoutResult = false
         List loginCalls = []
+        int logoutCalls = 0
+        List<String> statelessPaths = []
 
         protected boolean completeAuthentication(HttpServletRequest request, HttpServletResponse response) { true }
         boolean login(HttpServletRequest request, String username, String password) { loginCalls << [username, password]; loginResult }
-        boolean logout() { logoutResult }
+        boolean logout() { logoutCalls++; logoutResult }
     }
 
     StubAuthenticationService authService = new StubAuthenticationService()
@@ -110,6 +112,23 @@ class IdentityServiceSpec extends Specification implements ServiceUnitTest<Ident
         then:
         def e = thrown(RuntimeException)
         e.message.contains('outside the context of a request')
+    }
+
+    def 'impersonation is refused on a stateless request, and leaves its session alone'() {
+        given:
+        service.noteUserAuthenticated(request, testUserService.find('admin'))
+        authService.statelessPaths = ['/api']
+        request.requestURI = '/api/orders'
+
+        when:
+        service.impersonate('bob')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('stateless request')
+        service.username == 'admin'
+        (session.getAttribute('xhIdentity') as HoistIdentity).username == 'admin'
+        testTrackService.tracked.isEmpty()
     }
 
     def 'switching targets ends the previous impersonation first'() {
@@ -206,6 +225,22 @@ class IdentityServiceSpec extends Specification implements ServiceUnitTest<Ident
         then:
         accepted
         service.username == null
+    }
+
+    def 'logout is refused on a stateless request, and leaves its session alone'() {
+        given:
+        service.noteUserAuthenticated(request, testUserService.find('bob'))
+        authService.logoutResult = true
+        authService.statelessPaths = ['/api']
+        request.requestURI = '/api/orders'
+
+        when:
+        service.logout()
+
+        then:
+        thrown(RuntimeException)
+        authService.logoutCalls == 0
+        (session.getAttribute('xhIdentity') as HoistIdentity).username == 'bob'
     }
 
     def 'an authenticated user is recorded on the session and re-installed from it on a later request'() {

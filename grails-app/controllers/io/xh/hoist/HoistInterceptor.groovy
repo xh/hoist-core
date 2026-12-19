@@ -8,6 +8,7 @@
 package io.xh.hoist
 
 import groovy.transform.CompileStatic
+import io.xh.hoist.exception.NotAuthenticatedException
 import io.xh.hoist.exception.NotAuthorizedException
 import io.xh.hoist.exception.NotFoundException
 import io.xh.hoist.log.LogSupport
@@ -16,6 +17,8 @@ import io.xh.hoist.security.AccessAll
 import io.xh.hoist.security.AccessRequiresAllRoles
 import io.xh.hoist.security.AccessRequiresAnyRole
 import io.xh.hoist.security.AccessRequiresRole
+import io.xh.hoist.security.StatelessAuthentication
+import io.xh.hoist.security.StatelessOnly
 import io.xh.hoist.telemetry.trace.SpanRef
 import io.xh.hoist.user.HoistUser
 import io.xh.hoist.user.IdentityService
@@ -51,6 +54,13 @@ class HoistInterceptor implements LogSupport {
      */
     boolean before() {
         def req = getRequest()
+        Class clazz = controllerClass?.clazz
+
+        // Must precede all other checks, so that nothing below can admit a session request.
+        if (clazz?.isAnnotationPresent(StatelessOnly) && !StatelessAuthentication.find(req)) {
+            throw new NotAuthenticatedException('This endpoint accepts only stateless requests.')
+        }
+
         // Exempt only requests with no controller, so the role check always runs for a controller.
         if (!controllerClass && (isWebSocketHandshake(req) || isActuator(req))) {
             return true
@@ -58,7 +68,6 @@ class HoistInterceptor implements LogSupport {
 
         // Get controller method
         HoistUser user = identityService.user
-        Class clazz = controllerClass?.clazz
         String actionNm = actionName ?: controllerClass?.defaultAction
         Method method = clazz && actionNm ? findMethod(clazz, actionNm) : null
 
