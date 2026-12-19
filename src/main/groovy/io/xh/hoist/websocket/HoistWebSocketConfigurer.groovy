@@ -6,6 +6,7 @@
  */
 package io.xh.hoist.websocket
 
+import io.xh.hoist.configuration.AllowedOrigins
 import org.springframework.web.socket.config.annotation.EnableWebSocket
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry
@@ -22,6 +23,6 @@ class HoistWebSocketConfigurer implements WebSocketConfigurer {
         def handler = new PerConnectionWebSocketHandler(HoistWebSocketHandler.class)
         registry.addHandler(handler, WEBSOCKET_PATH)
             .addInterceptors(new HttpSessionHandshakeInterceptor())
-            .setAllowedOrigins('*')
+            .setAllowedOriginPatterns(AllowedOrigins.patterns as String[])
     }
 }

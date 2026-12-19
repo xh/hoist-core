@@ -196,6 +196,11 @@ via `HttpSessionHandshakeInterceptor`. This bean is conditionally registered onl
 |----------|------|---------|-------------|
 | `hoist.enableWebSockets` | `Boolean` | `true` | Master switch. When `false`, the `HoistWebSocketConfigurer` bean is not registered and no WebSocket endpoint is exposed. Set in `application.groovy`. |
 
+### Instance configuration
+
+The `allowedOrigins` instance config limits the origins that can open a socket on `/xhWebSocket`.
+See [Allowed origins](./configuration.md#allowed-origins).
+
 ### Soft configuration (AppConfig)
 
 | Config key | Type | Default | Description |
