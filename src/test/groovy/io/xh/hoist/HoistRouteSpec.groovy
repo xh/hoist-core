@@ -1,0 +1,97 @@
+/*
+ * This file belongs to Hoist, an application development toolkit
+ * developed by Extremely Heavy Industries (www.xh.io | info@xh.io)
+ *
+ * Copyright © 2026 Extremely Heavy Industries Inc.
+ */
+
+package io.xh.hoist
+
+import grails.web.mapping.UrlMapping
+import grails.web.mapping.UrlMappingInfo
+import grails.web.mapping.UrlMappingsHolder
+import io.xh.hoist.security.Stateless
+import org.springframework.mock.web.MockHttpServletRequest
+import spock.lang.Specification
+
+import static io.xh.hoist.TestRoutes.controllerMatch
+
+/** Tests how {@link HoistRoute} resolves a request with Grails' URL mappings. */
+class HoistRouteSpec extends Specification {
+
+    @Stateless
+    static class OrderApi {}
+
+    static class Orders {}
+
+    UrlMappingsHolder urlMappings = Mock()
+
+    def 'resolves the first controller match, and keeps it on the request'() {
+        given:
+        def req = new MockHttpServletRequest('POST', '/app/api/orders/list')
+        req.contextPath = '/app'
+        req.addHeader('Accept-Version', '2.0')
+
+        when:
+        def route = HoistRoute.resolve(req, urlMappings)
+
+        then:
+        1 * urlMappings.matchAll('/api/orders/list', 'POST', '2.0') >> ([
+            null,
+            mapping(),
+            controllerMatch(OrderApi, 'list'),
+            controllerMatch(Orders, 'list')
+        ] as UrlMappingInfo[])
+        route.controllerClass == OrderApi
+        route.name.endsWith('/list')
+        route.stateless
+        HoistRoute.forRequest(req).is(route)
+        HoistRoute.isStateless(req)
+    }
+
+    def 'matches any version if the request names none'() {
+        when:
+        HoistRoute.resolve(new MockHttpServletRequest('GET', '/orders'), urlMappings)
+
+        then:
+        1 * urlMappings.matchAll('/orders', 'GET', UrlMapping.ANY_VERSION) >> new UrlMappingInfo[0]
+    }
+
+    def 'a request that maps first to a #target has no route'() {
+        given:
+        def req = new MockHttpServletRequest('GET', '/orders')
+        urlMappings.matchAll(*_) >> ([first, controllerMatch(OrderApi, 'list')] as UrlMappingInfo[])
+
+        expect:
+        HoistRoute.resolve(req, urlMappings) == null
+        HoistRoute.forRequest(req) == null
+        !HoistRoute.isStateless(req)
+
+        where:
+        target     | first
+        'redirect' | mapping(redirect: '/other')
+        'view'     | mapping(view: 'orders')
+        'URI'      | mapping(uri: '/other')
+    }
+
+    def 'a controller without the annotation is not stateless'() {
+        given:
+        def req = new MockHttpServletRequest('GET', '/orders')
+
+        when:
+        TestRoutes.route(req, Orders, 'list')
+
+        then:
+        !HoistRoute.forRequest(req).stateless
+        !HoistRoute.isStateless(req)
+    }
+
+    // A mapping to no controller: Grails skips one with none of these.
+    private static UrlMappingInfo mapping(Map target = [:]) {
+        [
+            getRedirectInfo: { target.redirect },
+            getViewName    : { target.view },
+            getURI         : { target.uri }
+        ] as UrlMappingInfo
+    }
+}

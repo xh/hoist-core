@@ -15,8 +15,7 @@ import io.xh.hoist.exception.NotAuthorizedException
 import io.xh.hoist.exception.NotFoundException
 import io.xh.hoist.security.AccessAll
 import io.xh.hoist.security.AccessRequiresRole
-import io.xh.hoist.security.BaseAuthenticationService
-import io.xh.hoist.security.StatelessOnly
+import io.xh.hoist.security.Stateless
 import io.xh.hoist.test.HoistUnitTest
 import io.xh.hoist.test.fakes.TestUser
 import org.grails.core.DefaultGrailsControllerClass
@@ -24,10 +23,10 @@ import spock.lang.Specification
 
 import static org.grails.web.util.GrailsApplicationAttributes.GRAILS_CONTROLLER_CLASS
 
-/** Tests the {@link StatelessOnly} check, role checks and WebSocket handling of {@link HoistInterceptor}. */
+/** Tests the {@link Stateless} check, role checks and WebSocket handling of {@link HoistInterceptor}. */
 class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<HoistInterceptor>, HoistUnitTest {
 
-    @StatelessOnly
+    @Stateless
     @AccessAll
     static class StatelessApi {
         def list() {}
@@ -47,7 +46,7 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         interceptor.identityService = identityService
     }
 
-    def 'a stateless-only controller refuses a request not authenticated as stateless, via #uri #headers'() {
+    def 'a stateless controller refuses a request not authenticated as stateless, via #uri #headers'() {
         given:
         loginAs('alice')
         route(controller, 'list', uri)
@@ -68,7 +67,7 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         InheritedStatelessApi | '/inheritedStateless/list' | [:]
     }
 
-    def 'a stateless-only controller refuses a request with no user'() {
+    def 'a stateless controller refuses a request with no user'() {
         given:
         route(StatelessApi, 'list', '/stateless/list/ping')
 
@@ -79,10 +78,10 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         thrown(NotAuthenticatedException)
     }
 
-    def 'a stateless-only controller admits a stateless request, subject to its access annotations'() {
+    def 'a stateless controller admits a stateless request, subject to its access annotations'() {
         given:
         loginAs('bob')
-        markRequest()
+        TestRoutes.route(request, StatelessApi)
 
         when:
         route(StatelessApi, 'list', '/api/list')
@@ -105,6 +104,19 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
 
         expect:
         interceptor.before()
+    }
+
+    def 'other controllers refuse a request authenticated as stateless'() {
+        given:
+        loginAs('bob')
+        TestRoutes.route(request, StatelessApi)
+        route(SessionApi, 'list', '/session/list')
+
+        when:
+        interceptor.before()
+
+        then:
+        thrown(NotAuthenticatedException)
     }
 
     def 'the Hoist WebSocket handshake passes'() {
@@ -181,10 +193,6 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         request.requestURI = uri
         request.setAttribute(GRAILS_CONTROLLER_CLASS, Stub(GrailsControllerClass) { getClazz() >> controller })
         webRequest.actionName = action
-    }
-
-    private void markRequest() {
-        request.setAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR, true)
     }
 
     private void mapToController(String contextPath, String uri) {

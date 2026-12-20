@@ -16,6 +16,9 @@ import spock.lang.Specification
 
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
+import io.xh.hoist.security.Stateless
+
+import static io.xh.hoist.TestRoutes.route
 
 /**
  * Tests impersonation, login and logout in {@link IdentityService} within a mock web request,
@@ -29,12 +32,14 @@ class IdentityServiceSpec extends Specification implements ServiceUnitTest<Ident
         boolean logoutResult = false
         List loginCalls = []
         int logoutCalls = 0
-        List<String> statelessPaths = []
 
         protected boolean completeAuthentication(HttpServletRequest request, HttpServletResponse response) { true }
         boolean login(HttpServletRequest request, String username, String password) { loginCalls << [username, password]; loginResult }
         boolean logout() { logoutCalls++; logoutResult }
     }
+
+    @Stateless
+    static class OrderApi {}
 
     StubAuthenticationService authService = new StubAuthenticationService()
 
@@ -117,8 +122,7 @@ class IdentityServiceSpec extends Specification implements ServiceUnitTest<Ident
     def 'impersonation is refused on a stateless request, and leaves its session alone'() {
         given:
         service.noteUserAuthenticated(request, testUserService.find('admin'))
-        authService.statelessPaths = ['/api']
-        request.requestURI = '/api/orders'
+        route(request, OrderApi)
 
         when:
         service.impersonate('bob')
@@ -231,8 +235,7 @@ class IdentityServiceSpec extends Specification implements ServiceUnitTest<Ident
         given:
         service.noteUserAuthenticated(request, testUserService.find('bob'))
         authService.logoutResult = true
-        authService.statelessPaths = ['/api']
-        request.requestURI = '/api/orders'
+        route(request, OrderApi)
 
         when:
         service.logout()

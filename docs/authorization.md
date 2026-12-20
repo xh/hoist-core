@@ -27,7 +27,7 @@ establishes *who* the user is, authorization determines *what* they can do.
 | `@AccessRequiresAnyRole` | `src/main/groovy/io/xh/hoist/security/` | Any-of-roles annotation |
 | `@AccessRequiresAllRoles` | `src/main/groovy/io/xh/hoist/security/` | All-of-roles annotation |
 | `@AccessAll` | `src/main/groovy/io/xh/hoist/security/` | Open access annotation |
-| `@StatelessOnly` | `src/main/groovy/io/xh/hoist/security/` | Limits a controller to stateless requests |
+| `@Stateless` | `src/main/groovy/io/xh/hoist/security/` | Serves each request to a controller with no HTTP session |
 | `@Access` | `src/main/groovy/io/xh/hoist/security/` | Deprecated legacy annotation (equivalent to `@AccessRequiresAllRoles`) |
 
 ## Architecture
@@ -93,10 +93,11 @@ Allows any authenticated user, regardless of roles:
 def healthCheck() { /* ... */ }
 ```
 
-#### `@StatelessOnly`
+#### `@Stateless`
 
-Refuses (401) any request that the app did not authenticate as a stateless request. This is not an
-access annotation: use it on a controller class together with one of the above. See
+Serves each request to the controller with no HTTP session, and authenticates it with
+`authenticateStatelessRequest()`. Refuses (401) a request that arrives with only a session. This is not an access annotation: use it on
+a controller class together with one of the above. See
 [Stateless requests](./authentication.md#stateless-requests).
 
 #### `@Access` (Deprecated)

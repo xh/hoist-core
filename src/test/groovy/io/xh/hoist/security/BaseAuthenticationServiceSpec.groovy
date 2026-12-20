@@ -7,6 +7,7 @@
 
 package io.xh.hoist.security
 
+import io.xh.hoist.HoistRoute
 import io.xh.hoist.exception.ExternalHttpException
 import io.xh.hoist.exception.NotAuthenticatedException
 import io.xh.hoist.exception.NotAuthorizedException
@@ -18,8 +19,15 @@ import jakarta.servlet.http.HttpServletResponse
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
 
+import static io.xh.hoist.TestRoutes.route
+
 /** Tests how {@link BaseAuthenticationService} admits requests by session and as stateless requests. */
 class BaseAuthenticationServiceSpec extends HoistSpec {
+
+    @Stateless
+    static class OrderApi {}
+
+    static class Orders {}
 
     static class SessionOnlyAuthenticationService extends BaseAuthenticationService {
         int sessionCalls = 0
@@ -33,7 +41,6 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
     }
 
     static class StatelessAuthenticationService extends SessionOnlyAuthenticationService {
-        List<String> statelessPaths = ['/api', '/data/feed/', '/größe']
         Closure<HoistUser> hook = { null }
 
         protected HoistUser authenticateStatelessRequest(HttpServletRequest request) { hook(request) }
@@ -52,57 +59,25 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
     }
 
     //-------------------
-    // Path matching
-    //-------------------
-    def 'path #uri is under a stateless path: #expected'() {
-        expect:
-        service.isStatelessRequest(request(uri)) == expected
-
-        where:
-        uri                  | expected
-        '/api'               | true
-        '/api/'              | true
-        '/api/orders/list/1' | true
-        '/api/orders/ping'   | true
-        '/%61pi/orders'      | true
-        '/api;v=1/orders'    | true
-        '//api/orders'       | true
-        '/data/feed'         | true
-        '/data/feed/x'       | true
-        '/gr%C3%B6%C3%9Fe'   | true
-        '/data'              | false
-        '/apiary'            | false
-        '/orders/api'        | false
-        '/rest/api'          | false
-        '/'                  | false
-    }
-
-    def 'stateless paths are relative to the context path'() {
-        expect:
-        service.isStatelessRequest(request('/myApp/api/orders', '/myApp'))
-        !service.isStatelessRequest(request('/api/orders', '/api'))
-    }
-
-    //-------------------
     // Stateless requests
     //-------------------
     def 'an accepted request installs its user for that request, and creates no session'() {
         given:
         service.hook = { new TestUser('bob') }
-        def req = request('/api/orders')
+        def req = statelessRequest()
 
         expect:
         service.allowRequest(req, response)
         identityService.username == 'bob'
         identityService.authUsername == 'bob'
-        req.getAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR)
+        HoistRoute.isStateless(req)
         req.getSession(false) == null
         service.sessionCalls == 0
     }
 
     def 'a stateless request ignores the user of a live session'() {
         given:
-        def req = request('/api/orders')
+        def req = statelessRequest()
         def session = sessionFor('alice')
         req.session = session
 
@@ -124,7 +99,7 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
     def 'a stateless request is refused with #status when the hook #reason, despite a live session'() {
         given:
         service.hook = hook
-        def req = request('/api/orders')
+        def req = statelessRequest()
         req.session = sessionFor('alice')
         identityService.installIdentityFromRequest(req)
 
@@ -133,7 +108,6 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
         response.status == status
         response.contentAsString == ''
         identityService.username == null
-        !req.getAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR)
         service.sessionCalls == 0
 
         where:
@@ -147,49 +121,20 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
         'cannot reach its provider'  | 500    | { throw new ExternalHttpException('down', null) }
     }
 
-    def 'a whitelisted path under a stateless path still needs the hook to accept it'() {
+    def 'a whitelisted path routed to a stateless controller still needs the hook to accept it'() {
         given:
-        service.statelessPaths = ['/xh']
-
-        expect:
-        !service.allowRequest(request('/xh/version'), response)
-        response.status == 401
-    }
-
-    def 'a path with a dot segment is refused if the app has stateless paths: #uri'() {
-        given:
-        service.hook = { new TestUser('bob') }
-        def req = request(uri)
-        req.session = sessionFor('alice')
-        identityService.installIdentityFromRequest(req)
+        def req = request('/xh/version')
+        route(req, OrderApi)
 
         expect:
         !service.allowRequest(req, response)
-        response.status == 400
-
-        when:
-        service.statelessPaths = []
-        identityService.installIdentityFromRequest(req)
-
-        then:
-        service.allowRequest(req, new MockHttpServletResponse())
-
-        where:
-        uri << ['/open/../api/orders', '/api/../open', '/open/%2e%2e/api', '/open/..;v=1/api', '/./api/orders', '/api/..']
-    }
-
-    def 'a path with dots inside a segment is allowed'() {
-        given:
-        service.hook = { new TestUser('bob') }
-
-        expect:
-        service.allowRequest(request('/api/v1..2/file.txt'), response)
+        response.status == 401
     }
 
     def 'the user of a stateless request cannot be written to a session'() {
         given:
         service.hook = { HttpServletRequest r -> service.setUser(r, new TestUser('bob')); new TestUser('bob') }
-        def req = request('/api/orders')
+        def req = statelessRequest()
 
         expect:
         !service.allowRequest(req, response)
@@ -197,28 +142,23 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
         req.getSession(false) == null
     }
 
-    def 'admin stats show the stateless paths, for comparison across instances'() {
-        expect:
-        service.adminStats.statelessPaths == service.statelessPaths
-        service.comparableAdminStats.contains('statelessPaths')
-    }
-
     //-------------------
     // Other requests
     //-------------------
-    def 'requests outside the stateless paths authenticate by session'() {
+    def 'requests to other controllers authenticate by session'() {
         given:
         def req = request('/orders/list')
+        route(req, Orders, 'list')
         req.addHeader('X-User', 'alice')
 
         expect:
         service.allowRequest(req, response)
         req.getSession(false) != null
         identityService.username == 'alice'
-        !req.getAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR)
+        !HoistRoute.isStateless(req)
     }
 
-    def 'an app with no stateless paths authenticates every request by session'() {
+    def 'a request with no route authenticates by session'() {
         given:
         def sessionOnly = new SessionOnlyAuthenticationService()
         useService(sessionOnly)
@@ -275,6 +215,12 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
 
     private MockHttpServletRequest request(String uri, String contextPath = '') {
         new MockHttpServletRequest('GET', uri).tap { it.contextPath = contextPath }
+    }
+
+    private MockHttpServletRequest statelessRequest() {
+        def req = request('/api/orders')
+        route(req, OrderApi, 'list')
+        return req
     }
 
     private sessionFor(String username) {

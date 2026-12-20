@@ -10,6 +10,7 @@ package io.xh.hoist.security
 import grails.web.mapping.cors.GrailsCorsConfiguration
 import grails.web.mapping.cors.GrailsCorsFilter
 import io.xh.hoist.HoistFilter
+import io.xh.hoist.TestRoutes
 import io.xh.hoist.cluster.ClusterService
 import io.xh.hoist.cluster.InstanceState
 import io.xh.hoist.exception.NotAuthenticatedException
@@ -32,14 +33,15 @@ import java.net.http.HttpResponse
 
 /**
  * Tests stateless requests end to end, over an embedded Tomcat on a free port, with the real
- * `HoistFilter`. `/api` is a stateless path, which accepts the bearer token `good` as user `bob`.
- * `/open` authenticates by session, from an `X-User` header.
+ * `HoistFilter`. `/api` and `/orderApi` map to a stateless controller, which accepts the bearer
+ * token `good` as user `bob`. `/open` authenticates by session, from an `X-User` header.
  */
 class StatelessRequestSpec extends HoistSpec {
 
-    static class AuthService extends BaseAuthenticationService {
-        List<String> statelessPaths = ['/api']
+    @Stateless
+    static class OrderApi {}
 
+    static class AuthService extends BaseAuthenticationService {
         protected HoistUser authenticateStatelessRequest(HttpServletRequest request) {
             if (request.getHeader('Authorization') != 'Bearer good') throw new NotAuthenticatedException()
             request.setAttribute('clientId', 'client1')
@@ -71,10 +73,10 @@ class StatelessRequestSpec extends HoistSpec {
 
         def authService = new AuthService(identityService: identityService)
         identityService.authenticationService = authService
-        if (applicationContext.beanFactory.containsSingleton('authenticationService')) {
-            applicationContext.beanFactory.destroySingleton('authenticationService')
-        }
-        applicationContext.beanFactory.registerSingleton('authenticationService', authService)
+        registerBean('authenticationService', authService)
+        registerBean('grailsUrlMappingsHolder', TestRoutes.mappings { String uri ->
+            uri.startsWith('/api/') || uri.startsWith('/orderApi/') ? OrderApi : null
+        })
         start()
     }
 
@@ -84,7 +86,7 @@ class StatelessRequestSpec extends HoistSpec {
         ClusterService.instanceState = priorState
     }
 
-    def 'a request under a stateless path is served as its user, and creates no session'() {
+    def 'a request to a stateless controller is served as its user, and creates no session'() {
         when:
         def ret = get('/api/whoami', [Authorization: 'Bearer good'])
 
@@ -94,7 +96,7 @@ class StatelessRequestSpec extends HoistSpec {
         !ret.headers().firstValue('Set-Cookie').present
     }
 
-    def 'a live session neither admits nor identifies a request under a stateless path'() {
+    def 'a live session neither admits nor identifies a request to a stateless controller'() {
         given:
         def login = get('/open/whoami', ['X-User': 'alice'])
         def cookie = login.headers().firstValue('Set-Cookie').get().tokenize(';').first()
@@ -104,8 +106,8 @@ class StatelessRequestSpec extends HoistSpec {
         get('/open/whoami', [Cookie: cookie]).body() == 'alice|null'
         get('/api/whoami', [Cookie: cookie]).statusCode() == 401
         get('/%61pi/whoami', [Cookie: cookie]).statusCode() == 401
-        get('/open/../api/whoami', [Cookie: cookie]).statusCode() == 400
-        get('/api/../open/whoami', [Authorization: 'Bearer good']).statusCode() == 400
+        get('/orderApi/whoami', [Cookie: cookie]).statusCode() == 401
+        get('/orderApi/whoami', [Authorization: 'Bearer good']).body() == 'bob|client1'
         get('/api/whoami', [Cookie: cookie, Authorization: 'Bearer bad']).statusCode() == 401
         get('/api/whoami', [Cookie: cookie, Authorization: 'Bearer good']).body() == 'bob|client1'
 
@@ -113,7 +115,7 @@ class StatelessRequestSpec extends HoistSpec {
         get('/open/whoami', [Cookie: cookie]).body() == 'alice|null'
     }
 
-    def 'a CORS preflight to a stateless path needs no credentials, and a refusal carries CORS headers'() {
+    def 'a CORS preflight to a stateless controller needs no credentials, and a refusal carries CORS headers'() {
         given:
         def preflight = [
             Origin: 'https://other.example.com',
@@ -140,9 +142,15 @@ class StatelessRequestSpec extends HoistSpec {
         server = factory.getWebServer(
             corsFilter(),
             new FilterRegistrationBean(new HoistFilter()),
-            new ServletRegistrationBean(new WhoAmIServlet(), '/api/whoami', '/open/whoami')
+            new ServletRegistrationBean(new WhoAmIServlet(), '/api/whoami', '/orderApi/whoami', '/open/whoami')
         )
         server.start()
+    }
+
+    private void registerBean(String name, Object bean) {
+        def beanFactory = applicationContext.beanFactory
+        if (beanFactory.containsSingleton(name)) beanFactory.destroySingleton(name)
+        beanFactory.registerSingleton(name, bean)
     }
 
     // As Grails configures CORS by default. Grails runs it ahead of HoistFilter.

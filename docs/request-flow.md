@@ -105,9 +105,11 @@ The filter performs three critical functions:
    in a `RUNNING` state. If the instance is still starting up or shutting down, the request is
    rejected with an `InstanceNotAvailableException` before any other processing.
 
-2. **Authentication gating** — If the path is under one of the app's `statelessPaths`,
+2. **Authentication gating** — The filter first resolves the request's controller and action with
+   Grails' URL mappings, and keeps them on the request as a `HoistRoute`. It names the request's
+   trace span from them. If the controller has `@Stateless`,
    `authenticationService.allowRequest()` calls `authenticateStatelessRequest()` and ignores any
-   session. See [Stateless requests](./authentication.md#stateless-requests). For any other path, it
+   session. See [Stateless requests](./authentication.md#stateless-requests). For any other request, it
    first checks if the request already has an authenticated user (`identityService.findAuthUser(request)`) **or** if the
    request path is whitelisted (`isWhitelist(request)`). The path below the context path must match
    a whitelist entry exactly. Whitelisted endpoints (`/ping`, `/xh/login`, `/xh/logout`, `/xh/ping`,
@@ -147,8 +149,8 @@ before any controller action executes.
 
 The interceptor's `before()` method:
 
-1. **Checks `@StatelessOnly`** — Throws `NotAuthenticatedException` (401) if the controller has this
-   annotation and the request was not authenticated as a stateless request.
+1. **Checks `@Stateless`** — Throws `NotAuthenticatedException` (401) if the controller Grails
+   routed to needs the other kind of authentication than the one `HoistFilter` resolved.
 2. **Skips WebSocket handshakes and actuator endpoints** — WebSocket requests are identified by
    both the `upgrade: websocket` header and the configured WebSocket URI path. Neither is skipped
    if the request is mapped to a controller. These have their own security.

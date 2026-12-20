@@ -8,6 +8,7 @@ package io.xh.hoist.security
 
 import groovy.transform.CompileStatic
 import io.xh.hoist.BaseService
+import io.xh.hoist.HoistRoute
 import io.xh.hoist.exception.HttpException
 import io.xh.hoist.exception.NotAuthenticatedException
 import io.xh.hoist.exception.NotAuthorizedException
@@ -15,13 +16,11 @@ import io.xh.hoist.user.HoistIdentity
 import io.xh.hoist.user.HoistUser
 import io.xh.hoist.user.IdentityService
 import io.xh.hoist.util.Utils
-import org.springframework.web.util.UrlPathHelper
 
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 
 import static java.util.Collections.emptyMap
-import static org.apache.hc.core5.http.HttpStatus.SC_BAD_REQUEST
 import static org.apache.hc.core5.http.HttpStatus.SC_SERVER_ERROR
 
 
@@ -33,14 +32,6 @@ import static org.apache.hc.core5.http.HttpStatus.SC_SERVER_ERROR
  */
 @CompileStatic
 abstract class BaseAuthenticationService extends BaseService {
-
-    /**
-     * Request attribute set on a request accepted by {@link #authenticateStatelessRequest}.
-     * @internal
-     */
-    static final String STATELESS_REQUEST_ATTR = 'xhStatelessRequest'
-
-    private static final UrlPathHelper urlPathHelper = new UrlPathHelper(defaultEncoding: 'UTF-8')
 
     IdentityService identityService
 
@@ -79,27 +70,10 @@ abstract class BaseAuthenticationService extends BaseService {
 
 
     /**
-     * Path prefixes whose requests are each authenticated on their own, by
-     * {@link #authenticateStatelessRequest}, with no HTTP session, such as `['/api']`. Override to serve
-     * callers that hold no session, such as another app or a service that presents a bearer token,
-     * an API key or a client certificate on every call.
-     *
-     * Hoist checks these paths ahead of all others. It ignores any session on the request, creates
-     * none, and never calls {@link #completeAuthentication}. Any instance in the cluster can serve
-     * such a request, and it costs no session on the server. A prefix matches whole segments of the
-     * decoded path, below the context path: `/api` covers `/api` and `/api/orders`, not `/apiary`.
-     *
-     * Annotate controllers mapped under these paths with {@link StatelessOnly}.
-     *
-     * Must be available once this service is constructed. Do not set in `init()`.
-     */
-    List<String> getStatelessPaths() {
-        return []
-    }
-
-    /**
-     * Authenticate a request under one of the {@link #getStatelessPaths}, from the credentials it
-     * carries, such as a token, an API key or a client certificate.
+     * Authenticate a request to a controller marked {@link Stateless}, from the
+     * credentials it carries, such as a token, an API key or a client certificate. Hoist calls this for
+     * every such request, ignores any session on it, creates none, and never calls
+     * {@link #completeAuthentication}. Any instance in the cluster can serve the request.
      *
      * Throw `NotAuthenticatedException` for missing or invalid credentials, or `NotAuthorizedException`
      * for valid credentials that do not permit this request. Any other `HttpException` returns its own
@@ -155,9 +129,7 @@ abstract class BaseAuthenticationService extends BaseService {
      */
     boolean allowRequest(HttpServletRequest request, HttpServletResponse response) {
         try {
-            if (statelessPaths) ensureNoDotSegments(request)
-
-            if (isStatelessRequest(request)) {
+            if (HoistRoute.isStateless(request)) {
                 completeStatelessAuthentication(request)
                 return true
             }
@@ -195,21 +167,6 @@ abstract class BaseAuthenticationService extends BaseService {
         identityService.noteUserAuthenticated(request, user)
     }
 
-    /** True if this request is under one of the {@link #getStatelessPaths}. */
-    boolean isStatelessRequest(HttpServletRequest request) {
-        // Same decoding as Grails' UrlMappingsHandlerMapping.
-        return statelessPaths && isStatelessPath(urlPathHelper.getPathWithinApplication(request))
-    }
-
-    /** True if this decoded path, below the context path, is under one of the {@link #getStatelessPaths}. */
-    protected boolean isStatelessPath(String path) {
-        def segments = path.tokenize('/')
-        return statelessPaths.any {
-            def prefix = it.tokenize('/')
-            segments.take(prefix.size()) == prefix
-        }
-    }
-
     /**
      * Identify requests that do not require an authenticated user. App AuthenticationServices can
      * whitelist additional requests, but should call this superclass implementation to ensure
@@ -241,10 +198,10 @@ abstract class BaseAuthenticationService extends BaseService {
     ]
 
     @Override
-    Map getAdminStats() { [whitelistURIs: whitelistURIs, statelessPaths: statelessPaths] }
+    Map getAdminStats() { [whitelistURIs: whitelistURIs] }
 
     @Override
-    List<String> getComparableAdminStats() { ['whitelistURIs', 'statelessPaths'] }
+    List<String> getComparableAdminStats() { ['whitelistURIs'] }
 
     //------------------------
     // Implementation
@@ -256,15 +213,7 @@ abstract class BaseAuthenticationService extends BaseService {
         ensureActive(user)
         if (!Utils.userService.find(user.username)) throw new NotAuthenticatedException()
 
-        request.setAttribute(STATELESS_REQUEST_ATTR, true)
         identityService.installThreadIdentity(new HoistIdentity(user.username, user.username))
-    }
-
-    // Tomcat resolves dot segments to pick a servlet, so `/api/../admin` would cross a stateless path.
-    private void ensureNoDotSegments(HttpServletRequest request) {
-        if (urlPathHelper.getRequestUri(request).tokenize('/').any { it == '.' || it == '..' }) {
-            throw new HttpException('Request path has a dot segment.', null, SC_BAD_REQUEST)
-        }
     }
 
     private void ensureActive(HoistUser user) {

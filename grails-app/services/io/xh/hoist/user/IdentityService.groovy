@@ -9,6 +9,7 @@ package io.xh.hoist.user
 
 import groovy.transform.CompileStatic
 import io.xh.hoist.BaseService
+import io.xh.hoist.HoistRoute
 import io.xh.hoist.config.ConfigService
 import io.xh.hoist.security.BaseAuthenticationService
 import io.xh.hoist.track.TrackService
@@ -26,7 +27,7 @@ import org.springframework.web.socket.WebSocketSession
  *
  * Implementation notes:
  * The session is the durable source of truth for identity, other than for stateless requests, which
- * have none - see {@link BaseAuthenticationService#getStatelessPaths}. Accessors read from a
+ * have none - see {@link io.xh.hoist.security.Stateless}. Accessors read from a
  * per-thread {@link HoistIdentity} cache installed explicitly at each thread entry point:
  * {@link io.xh.hoist.HoistFilter} (HTTP request), {@link io.xh.hoist.websocket.HoistWebSocketHandler}
  * (WS lifecycle callbacks), {@link io.xh.hoist.HoistPromiseFactory} (async {@code task} workers),
@@ -215,7 +216,7 @@ class IdentityService extends BaseService {
      * @internal - not for application use
      */
     void installIdentityFromRequest(HttpServletRequest request) {
-        def session = isStatelessRequest(request) ? null : request?.getSession(false)
+        def session = HoistRoute.isStateless(request) ? null : request?.getSession(false)
         installThreadIdentity(session?.getAttribute(IDENTITY_KEY) as HoistIdentity)
     }
 
@@ -239,12 +240,8 @@ class IdentityService extends BaseService {
         threadIdentity.set(identity)
     }
 
-    private boolean isStatelessRequest(HttpServletRequest request) {
-        request && authenticationService?.isStatelessRequest(request)
-    }
-
     private void ensureNotStatelessRequest(HttpServletRequest request) {
-        if (isStatelessRequest(request)) {
+        if (HoistRoute.isStateless(request)) {
             throw new RuntimeException('Cannot change the user of a stateless request.')
         }
     }

@@ -39,7 +39,7 @@ password validation.
 ```
 Request arrives at HoistFilter
     │
-    ├── Path under statelessPaths? ── Yes ──→ Call authenticateStatelessRequest() on every request, no session
+    ├── Routed to a @Stateless controller? ── Yes ──→ Call authenticateStatelessRequest(), no session
     │
     ├── User already in session OR URL whitelisted? ── Yes ──→ Pass through
     │
@@ -95,8 +95,7 @@ The app-facing contract:
 | `login(request, username, password)` | returns `false` | Support interactive form-based login |
 | `logout()` | returns `false` | Support explicit logout - clear app-specific auth state |
 | `getClientConfig()` | empty map | Send auth config to the client before authentication |
-| `statelessPaths` | empty list | [Authenticate each request on its own](#stateless-requests), with no session |
-| `authenticateStatelessRequest(request)` | returns `null` (401) | Check the credentials of a request under `statelessPaths` |
+| `authenticateStatelessRequest(request)` | returns `null` (401) | Check the credentials of a request to a [`@Stateless`](#stateless-requests) controller |
 | `isWhitelist(request)` | exact match on `whitelistURIs` | Apply custom whitelist logic |
 
 #### `completeAuthentication()`
@@ -170,23 +169,27 @@ Each entry is a full path below the app's context path, such as `/webhooks/trigg
 
 #### Stateless requests
 
-Some callers authenticate each request on its own and hold no session, such as another app that
-calls this server with a bearer token, or a service that presents an API key or a client
-certificate. A session for each of these would cost memory on the server, bind the caller to one
-instance, and let a cookie stand in for the credentials. To serve them, override two members of
-`BaseAuthenticationService`:
+Some callers hold no session and authenticate each request on their own. Examples are another app
+that calls this server with a bearer token, and a service that presents an API key or a client
+certificate. A session for each of these would cost memory on the server and bind the caller to one
+instance. It would also let a cookie stand in for the credentials. To serve them:
 
-| Member | Purpose |
-|--------|---------|
-| `statelessPaths` | Path prefixes whose requests are authenticated on their own |
-| `authenticateStatelessRequest(request)` | Check the request's credentials and return its `HoistUser` |
+1. Annotate the controller with `@Stateless`, in addition to its access annotation.
+2. Override `authenticateStatelessRequest(request)` in `AuthenticationService` to check the
+   request's credentials and return its `HoistUser`.
+
+```groovy
+@Stateless
+@AccessAll
+class OrderApiController extends BaseController {
+    def list() { renderJSON(orderService.listFor(user)) }
+}
+```
 
 ```groovy
 class AuthenticationService extends BaseAuthenticationService {
 
     def tokenValidatorService, userService
-
-    List<String> statelessPaths = ['/api']
 
     protected HoistUser authenticateStatelessRequest(HttpServletRequest request) {
         // App code. Throws NotAuthenticatedException for a missing, invalid or expired token.
@@ -200,27 +203,14 @@ class AuthenticationService extends BaseAuthenticationService {
 }
 ```
 
-```groovy
-// UrlMappings.groovy
-"/api/orders/$action?/$id?"(controller: 'orderApi')
-```
-
-```groovy
-@StatelessOnly
-@AccessAll
-class OrderApiController extends BaseController {
-    def list() { renderJSON(orderService.listFor(user)) }
-}
-```
-
-Hoist does not read the credentials itself. That stays in app code, so any scheme works. Hoist
-checks these paths before it looks at a session or the whitelist:
+Hoist does not read the credentials itself. That stays in app code, so any scheme works.
+`HoistFilter` resolves the controller of each request with Grails' URL mappings before it
+authenticates. For a `@Stateless` controller, on any of its routes, Hoist calls
+`authenticateStatelessRequest()` before it looks at a session or the whitelist:
 
 - It ignores any session on the request and creates none. The user applies to that request only, so
-  any instance in the cluster can serve it.
-- A prefix matches whole segments of the decoded path, below the context path. `/api` covers `/api`
-  and `/api/orders`, but not `/apiary`.
-- In an app with stateless paths, any request whose path has a `.` or `..` segment returns a 400.
+  any instance in the cluster can serve it. Controller code should not use the session either.
+- A request that arrives with only a session returns a 401.
 - A null user returns a 401 and an inactive user returns a 403. An exception returns its own status,
   with an empty body. Any exception that is not an `HttpException` returns a 500, so convert the
   exceptions of a token library. A failed `JSONClient` call to an identity provider passes on the
@@ -229,12 +219,8 @@ checks these paths before it looks at a session or the whitelist:
 - Impersonation does not apply. An attempt to start it, to call `setUser()`, or to log out, throws.
 - A CORS preflight needs no credentials. Grails answers it before Hoist authenticates.
 
-Set `statelessPaths` as a property or in the constructor. Hoist reads it before `init()` runs.
-
-**Annotate every controller under a stateless path with `@StatelessOnly`.** Grails also serves a
-controller at its default and `/rest/` routes, which are outside the prefix and accept a session.
-`@StatelessOnly` refuses any request that `authenticateStatelessRequest()` did not accept. The
-controller still needs an [access annotation](./authorization.md#access-annotations).
+`HoistInterceptor` checks the controller that Grails routes to against the one `HoistFilter`
+resolved. A request authenticated for the other kind of controller returns a 401.
 
 ### BaseUserService
 
