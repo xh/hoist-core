@@ -34,7 +34,7 @@ class HoistWebSocketConfigurer implements WebSocketConfigurer, ApplicationContex
         def handler = new PerConnectionWebSocketHandler(HoistWebSocketHandler.class)
         registry.addHandler(handler, WEBSOCKET_PATH)
             .addInterceptors(new HttpSessionHandshakeInterceptor())
-            .setAllowedOrigins('*')
+            .setAllowedOriginPatterns(allowedOriginPatterns as String[])
 
         applicationContext.getBeansOfType(HoistWebSocketEndpoint, true, false).values().each {
             registerEndpoint(registry, it)
@@ -48,7 +48,11 @@ class HoistWebSocketConfigurer implements WebSocketConfigurer, ApplicationContex
         def handler = new HoistWebSocketEndpointHandler(endpoint)
         registry.addHandler(handler, endpoint.path)
             .addInterceptors(handler)
-            .setAllowedOrigins('*')
+            .setAllowedOriginPatterns(allowedOriginPatterns as String[])
         endpointPaths << endpoint.path
+    }
+
+    private List<String> getAllowedOriginPatterns() {
+        ['*']
     }
 }
