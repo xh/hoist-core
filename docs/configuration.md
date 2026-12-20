@@ -192,6 +192,25 @@ String customEndpoint = getInstanceConfig('myExternalApiUrl')
 
 All values are returned as `String` — callers are responsible for any type conversion.
 
+### Overriding Application Config
+
+Any application config, from `application.groovy`, `runtime.groovy`, or a plugin, can change per
+environment without a code change. Set it in one of these, highest precedence first:
+
+1. A `-D` system property: `-Dgrails.cors.allowedOriginPatterns=https://a.com,https://b.com`
+2. An environment variable in Spring's form, with dots as underscores, dashes removed, and upper
+   case: `GRAILS_CORS_ALLOWEDORIGINPATTERNS=https://a.com,https://b.com`
+3. An instance config file or directory entry with a dotted key:
+
+```yaml
+grails.cors.allowedOriginPatterns: https://a.com, https://b.com
+```
+
+Write a list as one comma-separated value. An override replaces the whole list. Only settings that
+Spring reads from its config see an override. A value that `application.groovy` computes from
+another setting at load time does not. An `APP_[APP_CODE]_*` environment variable cannot set a
+dotted key, so use Spring's form. Keys without a dot stay instance config only.
+
 ---
 
 ## Soft Configuration

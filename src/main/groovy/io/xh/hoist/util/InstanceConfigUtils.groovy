@@ -82,6 +82,11 @@ class InstanceConfigUtils {
     }
 
 
+    /** All entries read from the config file or directory. Excludes environment variables. */
+    static Map<String, String> getFileConfigs() {
+        return configs.asImmutable()
+    }
+
     //------------------------
     // Implementation
     //------------------------
