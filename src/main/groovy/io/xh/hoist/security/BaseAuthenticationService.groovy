@@ -77,7 +77,7 @@ abstract class BaseAuthenticationService extends BaseService {
      * signal that the app's own client never sends, such as a dedicated header, and check their
      * credentials. Hoist calls this for every request, before any other authentication.
      *
-     * Return null for any request without the signal, quickly. Hoist then authenticates it by session.
+     * Return null quickly for any request without the signal. Hoist then authenticates it by session.
      * For a stateless request, Hoist ignores any session, creates none, and never calls
      * {@link #completeAuthentication}. Any instance in the cluster can serve it.
      *
@@ -86,7 +86,7 @@ abstract class BaseAuthenticationService extends BaseService {
      * status, including one from a failed call to an identity provider. Other exceptions return a 500.
      *
      * Implementations may set request attributes, such as a token's expiry, for use by controllers.
-     * Do not call setUser() from this method.
+     * Do not call `setUser()` from this method.
      *
      * @return the username of the authenticated user, or null if this is not a stateless request.
      *      Hoist refuses a username that `UserService.find()` cannot resolve with a 401, and an
@@ -209,7 +209,7 @@ abstract class BaseAuthenticationService extends BaseService {
     //------------------------
     // Implementation
     //------------------------
-    /** Authenticate this request if it is stateless. False if it is not. */
+    /** Authenticate this request if the app recognizes it as stateless, else return false. */
     private boolean completeStatelessAuthentication(HttpServletRequest request) {
         // While the app checks the request, hide its session user, and refuse any write to its session.
         def sessionIdentity = identityService.threadIdentity.get()

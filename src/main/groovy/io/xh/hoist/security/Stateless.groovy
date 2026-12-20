@@ -11,8 +11,8 @@ import java.lang.annotation.*
 
 /**
  * Controller annotation for a controller that serves only stateless requests, as authenticated by
- * {@link BaseAuthenticationService#authenticateStatelessRequest}. Refuses (401) any other request, on any route
- * to the controller, so that a session cookie cannot reach it.
+ * {@link BaseAuthenticationService#authenticateStatelessRequest}. Refuses (401) any other request,
+ * on any route to the controller, so that a session cookie cannot reach it.
  *
  * Use in addition to an access annotation such as {@link AccessAll}, which is still required.
  */
