@@ -7,6 +7,7 @@
 
 package io.xh.hoist.websocket
 
+import grails.web.mapping.cors.GrailsCorsConfiguration
 import io.xh.hoist.HoistFilter
 import io.xh.hoist.cluster.ClusterService
 import io.xh.hoist.cluster.InstanceState
@@ -379,6 +380,7 @@ class HoistWebSocketEndpointSpec extends HoistSpec {
         ctx.addBeanFactoryPostProcessor {
             it.registerSingleton('authenticationService', authService)
             it.registerSingleton('testEndpoint', endpoint)
+            it.registerSingleton('grailsCorsConfiguration', new GrailsCorsConfiguration())
         }
         def dispatcher = new ServletRegistrationBean(new DispatcherServlet(ctx), '/'),
             filter = new FilterRegistrationBean(new HoistFilter())
