@@ -29,7 +29,7 @@ class ConfigDiffServiceSpec extends Specification implements ServiceUnitTest<Con
         loginAs('admin')
     }
 
-    def 'creates, updates and deletes configs to match the given values'() {
+    def 'creates, updates and deletes configs to match the given values, with one audit entry'() {
         when:
         service.applyRemoteValues([
             [name: 'added', remoteValue: [name: 'added', valueType: 'int', value: '5', groupName: 'App']],
@@ -43,6 +43,13 @@ class ConfigDiffServiceSpec extends Specification implements ServiceUnitTest<Con
         AppConfig.findByName('changed').value == 'new'
         AppConfig.findByName('changed').lastUpdatedBy == 'admin'
         !AppConfig.findByName('retired')
+
+        and:
+        with(testTrackService.lastTracked) {
+            category == 'Audit'
+            msg == 'Applied 3 config changes from another environment'
+            data == [created: ['added'], updated: ['changed'], deleted: ['retired']]
+        }
     }
 
     def 'accepts a typed value, as the Admin Console sends for int and bool configs'() {
@@ -55,22 +62,6 @@ class ConfigDiffServiceSpec extends Specification implements ServiceUnitTest<Con
         then:
         AppConfig.findByName('limit').value == '50000'
         AppConfig.findByName('enabled').value == 'true'
-    }
-
-    def 'records one audit entry that names each config it changed'() {
-        when:
-        service.applyRemoteValues([
-            [name: 'added', remoteValue: [name: 'added', valueType: 'int', value: '5', groupName: 'App']],
-            [name: 'changed', remoteValue: [name: 'changed', valueType: 'string', value: 'new', groupName: 'App']],
-            [name: 'retired', remoteValue: null]
-        ])
-
-        then:
-        with(testTrackService.lastTracked) {
-            category == 'Audit'
-            msg == 'Applied 3 config changes from another environment'
-            data == [created: ['added'], updated: ['changed'], deleted: ['retired']]
-        }
     }
 
     def 'rejects a value that is not valid for its type'() {
