@@ -12,7 +12,6 @@ import org.springframework.web.socket.config.annotation.EnableWebSocket
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry
 import org.springframework.web.socket.handler.PerConnectionWebSocketHandler
-import org.springframework.web.socket.server.support.DefaultHandshakeHandler
 import org.springframework.web.socket.server.support.HttpSessionHandshakeInterceptor
 
 import java.util.concurrent.ConcurrentHashMap
@@ -46,12 +45,8 @@ class HoistWebSocketConfigurer implements WebSocketConfigurer, ApplicationContex
     // Implementation
     //------------------------
     private void registerEndpoint(WebSocketHandlerRegistry registry, HoistWebSocketEndpoint endpoint) {
-        def handler = new HoistWebSocketEndpointHandler(endpoint),
-            handshakeHandler = new DefaultHandshakeHandler()
-        handshakeHandler.setSupportedProtocols(endpoint.subProtocols as String[])
-
+        def handler = new HoistWebSocketEndpointHandler(endpoint)
         registry.addHandler(handler, endpoint.path)
-            .setHandshakeHandler(handshakeHandler)
             .addInterceptors(handler)
             .setAllowedOrigins('*')
         endpointPaths << endpoint.path

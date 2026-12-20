@@ -26,6 +26,7 @@ import org.springframework.boot.web.servlet.ServletRegistrationBean
 import org.springframework.web.context.support.AnnotationConfigWebApplicationContext
 import org.springframework.web.servlet.DispatcherServlet
 import org.springframework.web.socket.CloseStatus
+import org.springframework.web.socket.SubProtocolCapable
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator
@@ -74,14 +75,14 @@ class HoistWebSocketEndpointSpec extends HoistSpec {
 
     static class Endpoint implements HoistWebSocketEndpoint {
         String path = '/api/socket'
-        List<String> subProtocols = ['test.v1']
         int messageSizeLimitBytes = 200_000
         int bufferSizeLimitBytes = 50_000_000
         int sendTimeLimitMs = 60_000
         TestHandler handler = new TestHandler()
     }
 
-    static class TestHandler extends TextWebSocketHandler {
+    static class TestHandler extends TextWebSocketHandler implements SubProtocolCapable {
+        List<String> subProtocols = ['test.v1']
         BlockingQueue<Map> events = new LinkedBlockingQueue<>()
         List<WebSocketSession> sessions = new CopyOnWriteArrayList<>()
         volatile WebSocketSession session

@@ -31,14 +31,11 @@ interface HoistWebSocketEndpoint {
     /** Path of this endpoint below the context path, e.g. `/api/updates`. */
     String getPath()
 
-    /** Handler for all sessions on this endpoint. */
-    WebSocketHandler getHandler()
-
     /**
-     * Subprotocols supported by this endpoint. The handshake selects the first one requested by the
-     * client that is listed here, and returns no other.
+     * Handler for all sessions on this endpoint. To negotiate a subprotocol, implement Spring's
+     * `SubProtocolCapable` on the handler.
      */
-    default List<String> getSubProtocols() { [] }
+    WebSocketHandler getHandler()
 
     /**
      * Time (milliseconds) a send may take before the session is closed. Allows for a large message

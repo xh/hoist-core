@@ -191,16 +191,28 @@ via `HttpSessionHandshakeInterceptor`. This bean is conditionally registered onl
 
 ## App WebSocket Endpoints
 
-`/xhWebSocket` serves the app's own Hoist client, through `WebSocketService` channels. To serve
-sockets to another kind of client, or to use another message protocol, register a
-`HoistWebSocketEndpoint`. Hoist finds every Spring bean of this type at startup, including Grails
-services:
+Use `/xhWebSocket` and `WebSocketService` to push updates to the app's own Hoist client. You get:
+
+- reconnects and heartbeats in the Hoist client
+- sends across the cluster, with `pushToChannel()` and `pushToAllChannels()`
+- tracking in the Admin Console
+
+Register a `HoistWebSocketEndpoint` when one of these applies:
+
+- The client is not a Hoist client, such as another service or a script.
+- The client needs its own protocol, binary messages, or frequent messages to the server.
+- Messages are too large for the send limits in `xhWebSocketConfig`, such as a snapshot of several MB.
+
+An endpoint has none of the features above. The app writes its own client and handles reconnects,
+idle sockets, and sends between instances. `WebSocketService` and the Admin Console do not track
+its sessions.
+
+Hoist finds every `HoistWebSocketEndpoint` Spring bean at startup, including Grails services:
 
 ```groovy
 class OrderFeedService extends BaseService implements HoistWebSocketEndpoint {
 
     String path = '/api/orders/feed'
-    List<String> subProtocols = ['orders.v1']
     WebSocketHandler handler = new OrderFeedHandler()
 }
 ```
@@ -209,13 +221,13 @@ class OrderFeedService extends BaseService implements HoistWebSocketEndpoint {
 |----------|---------|-------------|
 | `path` | required | Path below the context path |
 | `handler` | required | Spring `WebSocketHandler`, shared by all sessions |
-| `subProtocols` | none | Subprotocols the endpoint supports |
 | `sendTimeLimitMs` | 60,000 | Time one send can take before the session closes |
 | `bufferSizeLimitBytes` | 50,000,000 | Size of messages waiting behind a send before the session closes |
 | `messageSizeLimitBytes` | 1,000,000 | Maximum size of an incoming message. A larger one closes the session with status 1009 |
 
 Set these as properties or in the constructor. Hoist reads them while Spring starts, before any
-service's `init()`.
+service's `init()`. To negotiate a subprotocol, implement Spring's `SubProtocolCapable` on the
+handler.
 
 `AuthenticationService` authenticates each handshake as it does any other request, by session or
 by `completeAuthentication()`, and can refuse it before the upgrade. A handshake that ends with no
@@ -227,8 +239,8 @@ subprotocol instead, which keeps it out of URLs:
 new WebSocket(url, ['orders.v1', `bearer.${token}`]);
 ```
 
-Read it from the `Sec-WebSocket-Protocol` header. List only `orders.v1` in `subProtocols`, so that
-the server does not return the token.
+Read it from the `Sec-WebSocket-Protocol` header. Return only `orders.v1` from the handler's
+`getSubProtocols()`, so that the server does not return the token.
 
 In the handler:
 
@@ -255,7 +267,6 @@ Keep in mind:
   on every instance.
 - Tomcat keeps an incoming buffer of `messageSizeLimitBytes` characters for each session that has
   sent a message. Lower the limit for an endpoint with many sessions and small messages.
-- `WebSocketService` and the Admin Console do not track these sessions.
 
 ## Configuration
 
