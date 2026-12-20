@@ -74,7 +74,7 @@ class StatelessRequestSpec extends HoistSpec {
         def authService = new AuthService(identityService: identityService)
         identityService.authenticationService = authService
         registerBean('authenticationService', authService)
-        registerBean('grailsUrlMappingsHolder', TestRoutes.mappings { String uri ->
+        TestRoutes.use(TestRoutes.mappings { String uri ->
             uri.startsWith('/api/') || uri.startsWith('/orderApi/') ? OrderApi : null
         })
         start()

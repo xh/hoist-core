@@ -7,7 +7,6 @@
 
 package io.xh.hoist
 
-import grails.web.mapping.UrlMappingsHolder
 import groovy.transform.CompileStatic
 import io.xh.hoist.cluster.ClusterService
 import io.xh.hoist.exception.HttpException
@@ -49,7 +48,7 @@ class HoistFilter implements Filter, LogSupport {
 
         try {
             rethrowErrorDispatches(httpRequest)
-            HoistRoute.resolve(httpRequest, urlMappings)
+            HoistRoute.resolve(httpRequest)
 
             // Always restore trace context, but conditionally add span here.
             try (def scope = traceContextService.restoreContextFromRequest(httpRequest)) {
@@ -113,10 +112,6 @@ class HoistFilter implements Filter, LogSupport {
                 span.setHttpStatusAndErrorStatus(res.status)
             }
         }
-    }
-
-    private static UrlMappingsHolder getUrlMappings() {
-        Utils.appContext.getBean('grailsUrlMappingsHolder', UrlMappingsHolder)
     }
 
     private static void rethrowErrorDispatches(HttpServletRequest req) {

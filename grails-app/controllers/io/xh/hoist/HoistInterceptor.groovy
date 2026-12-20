@@ -53,10 +53,11 @@ class HoistInterceptor implements LogSupport {
         def req = getRequest()
         Class clazz = controllerClass?.clazz
 
-        // HoistFilter authenticated this request for the route it resolved. Refuse it if Grails routed
-        // it to a controller that needs the other kind of authentication.
-        if (clazz && clazz.isAnnotationPresent(Stateless) != HoistRoute.isStateless(req)) {
-            throw new NotAuthenticatedException('Request is not authenticated as this endpoint requires.')
+        // Grails must route a stateless request, and any request to a stateless controller, to the
+        // controller HoistFilter authenticated it for.
+        def route = HoistRoute.forRequest(req)
+        if ((route?.stateless || clazz?.isAnnotationPresent(Stateless)) && route?.controllerClass != clazz) {
+            throw new NotAuthenticatedException('Request was not routed to the controller it was authenticated for.')
         }
 
         // Exempt only requests with no controller, so the role check always runs for a controller.

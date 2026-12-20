@@ -15,12 +15,12 @@ import jakarta.servlet.http.HttpServletRequest
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.web.context.request.RequestContextHolder
 import org.springframework.web.context.request.ServletRequestAttributes
-import spock.lang.Specification
+import io.xh.hoist.test.HoistSpec
 
 import static io.xh.hoist.TestRoutes.controllerMatch
 
 /** Tests how {@link HoistRoute} resolves a request with Grails' URL mappings. */
-class HoistRouteSpec extends Specification {
+class HoistRouteSpec extends HoistSpec {
 
     @Stateless
     static class OrderApi {}
@@ -29,6 +29,10 @@ class HoistRouteSpec extends Specification {
 
     UrlMappingsHolder urlMappings = Mock()
 
+    def setup() {
+        TestRoutes.use(urlMappings)
+    }
+
     def 'resolves the first controller match, and keeps it on the request'() {
         given:
         def req = new MockHttpServletRequest('POST', '/app/api/orders/list')
@@ -36,7 +40,7 @@ class HoistRouteSpec extends Specification {
         req.addHeader('Accept-Version', '2.0')
 
         when:
-        def route = HoistRoute.resolve(req, urlMappings)
+        def route = HoistRoute.resolve(req)
 
         then:
         1 * urlMappings.matchAll('/api/orders/list', 'POST', '2.0') >> ([
@@ -54,7 +58,7 @@ class HoistRouteSpec extends Specification {
 
     def 'matches any version if the request names none'() {
         when:
-        HoistRoute.resolve(new MockHttpServletRequest('GET', '/orders'), urlMappings)
+        HoistRoute.resolve(new MockHttpServletRequest('GET', '/orders'))
 
         then:
         1 * urlMappings.matchAll('/orders', 'GET', UrlMapping.ANY_VERSION) >> new UrlMappingInfo[0]
@@ -66,7 +70,7 @@ class HoistRouteSpec extends Specification {
         urlMappings.matchAll(*_) >> ([first, controllerMatch(OrderApi, 'list')] as UrlMappingInfo[])
 
         expect:
-        HoistRoute.resolve(req, urlMappings) == null
+        HoistRoute.resolve(req) == null
         HoistRoute.forRequest(req) == null
         !HoistRoute.isStateless(req)
 
@@ -83,7 +87,7 @@ class HoistRouteSpec extends Specification {
         HttpServletRequest seen = null
 
         when:
-        HoistRoute.resolve(req, urlMappings)
+        HoistRoute.resolve(req)
 
         then:
         1 * urlMappings.matchAll(*_) >> {

@@ -150,7 +150,7 @@ before any controller action executes.
 The interceptor's `before()` method:
 
 1. **Checks `@Stateless`** — Throws `NotAuthenticatedException` (401) if the controller Grails
-   routed to needs the other kind of authentication than the one `HoistFilter` resolved.
+   routed to differs from the one `HoistFilter` resolved, and either is `@Stateless`.
 2. **Skips WebSocket handshakes and actuator endpoints** — WebSocket requests are identified by
    both the `upgrade: websocket` header and the configured WebSocket URI path. Neither is skipped
    if the request is mapped to a controller. These have their own security.

@@ -220,7 +220,7 @@ authenticates. For a `@Stateless` controller, on any of its routes, Hoist calls
 - A CORS preflight needs no credentials. Grails answers it before Hoist authenticates.
 
 `HoistInterceptor` checks the controller that Grails routes to against the one `HoistFilter`
-resolved. A request authenticated for the other kind of controller returns a 401.
+resolved. If either is `@Stateless` and they differ, the request returns a 401.
 
 ### BaseUserService
 

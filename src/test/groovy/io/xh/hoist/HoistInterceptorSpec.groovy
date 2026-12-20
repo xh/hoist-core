@@ -106,6 +106,32 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         interceptor.before()
     }
 
+    def 'a stateless request routed to another stateless controller is refused'() {
+        given:
+        loginAs('bob')
+        TestRoutes.route(request, StatelessApi)
+        route(InheritedStatelessApi, 'list', '/inheritedStateless/list')
+
+        when:
+        interceptor.before()
+
+        then:
+        thrown(NotAuthenticatedException)
+    }
+
+    def 'a stateless request is refused where Grails finds no controller'() {
+        given:
+        TestRoutes.route(request, StatelessApi)
+        request.requestURI = '/xhWebSocket'
+        request.addHeader('upgrade', 'websocket')
+
+        when:
+        interceptor.before()
+
+        then:
+        thrown(NotAuthenticatedException)
+    }
+
     def 'other controllers refuse a request authenticated as stateless'() {
         given:
         loginAs('bob')

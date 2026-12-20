@@ -13,6 +13,7 @@ import grails.web.mapping.UrlMappingInfo
 import grails.web.mapping.UrlMappingsHolder
 import groovy.transform.CompileStatic
 import io.xh.hoist.security.Stateless
+import io.xh.hoist.util.Utils
 import org.grails.web.mapping.mvc.GrailsControllerUrlMappingInfo
 import org.springframework.web.context.request.RequestContextHolder
 import org.springframework.web.context.request.ServletRequestAttributes
@@ -61,7 +62,9 @@ class HoistRoute {
      * Resolve the route of this request, as Grails' `UrlMappingsHandlerMapping` will, and keep it on
      * the request. Grails' matcher identifies a controller without a Grails web request.
      */
-    static HoistRoute resolve(HttpServletRequest request, UrlMappingsHolder urlMappings) {
+    static HoistRoute resolve(HttpServletRequest request) {
+        def urlMappings = Utils.appContext.getBean('grailsUrlMappingsHolder', UrlMappingsHolder)
+
         // Grails reads the request from here to select an action by HTTP method, as `/rest/` mappings do.
         def priorAttributes = RequestContextHolder.requestAttributes
         RequestContextHolder.requestAttributes = new ServletRequestAttributes(request)
