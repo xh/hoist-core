@@ -15,11 +15,10 @@ import io.xh.hoist.exception.NotAuthorizedException
 import io.xh.hoist.exception.NotFoundException
 import io.xh.hoist.security.AccessAll
 import io.xh.hoist.security.AccessRequiresRole
-import io.xh.hoist.security.StatelessAuthentication
+import io.xh.hoist.security.BaseAuthenticationService
 import io.xh.hoist.security.StatelessOnly
 import io.xh.hoist.test.HoistUnitTest
 import io.xh.hoist.test.fakes.TestUser
-import io.xh.hoist.user.HoistIdentity
 import org.grails.core.DefaultGrailsControllerClass
 import spock.lang.Specification
 
@@ -185,7 +184,7 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
     }
 
     private void markRequest() {
-        new StatelessAuthentication(new HoistIdentity('bob', 'bob')).markRequest(request)
+        request.setAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR, true)
     }
 
     private void mapToController(String contextPath, String uri) {

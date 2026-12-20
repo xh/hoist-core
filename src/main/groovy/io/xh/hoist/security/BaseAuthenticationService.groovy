@@ -34,6 +34,12 @@ import static org.apache.hc.core5.http.HttpStatus.SC_SERVER_ERROR
 @CompileStatic
 abstract class BaseAuthenticationService extends BaseService {
 
+    /**
+     * Request attribute set on a request accepted by {@link #authenticateStatelessRequest}.
+     * @internal
+     */
+    static final String STATELESS_REQUEST_ATTR = 'xhStatelessRequest'
+
     private static final UrlPathHelper urlPathHelper = new UrlPathHelper(defaultEncoding: 'UTF-8')
 
     IdentityService identityService
@@ -74,7 +80,7 @@ abstract class BaseAuthenticationService extends BaseService {
 
     /**
      * Path prefixes whose requests are each authenticated on their own, by
-     * {@link #authenticateStatelessRequest}, with no HTTP session. E.g. `['/api']`. Override to serve
+     * {@link #authenticateStatelessRequest}, with no HTTP session, such as `['/api']`. Override to serve
      * callers that hold no session, such as another app or a service that presents a bearer token,
      * an API key or a client certificate on every call.
      *
@@ -93,13 +99,13 @@ abstract class BaseAuthenticationService extends BaseService {
 
     /**
      * Authenticate a request under one of the {@link #getStatelessPaths}, from the credentials it
-     * carries, e.g. a token, an API key or a client certificate.
+     * carries, such as a token, an API key or a client certificate.
      *
      * Throw `NotAuthenticatedException` for missing or invalid credentials, or `NotAuthorizedException`
      * for valid credentials that do not permit this request. Any other `HttpException` returns its own
      * status, including one from a failed call to an identity provider. Other exceptions return a 500.
      *
-     * Implementations may set request attributes, e.g. a token's expiry, for use by controllers.
+     * Implementations may set request attributes, such as a token's expiry, for use by controllers.
      *
      * Do not call setUser() from this method. The returned user applies to this request only.
      *
@@ -195,8 +201,8 @@ abstract class BaseAuthenticationService extends BaseService {
         return statelessPaths && isStatelessPath(urlPathHelper.getPathWithinApplication(request))
     }
 
-    /** True if this decoded path, relative to the context path, is under one of the {@link #getStatelessPaths}. */
-    boolean isStatelessPath(String path) {
+    /** True if this decoded path, below the context path, is under one of the {@link #getStatelessPaths}. */
+    protected boolean isStatelessPath(String path) {
         def segments = path.tokenize('/')
         return statelessPaths.any {
             def prefix = it.tokenize('/')
@@ -250,12 +256,11 @@ abstract class BaseAuthenticationService extends BaseService {
         ensureActive(user)
         if (!Utils.userService.find(user.username)) throw new NotAuthenticatedException()
 
-        def identity = new HoistIdentity(user.username, user.username)
-        new StatelessAuthentication(identity).markRequest(request)
-        identityService.installThreadIdentity(identity)
+        request.setAttribute(STATELESS_REQUEST_ATTR, true)
+        identityService.installThreadIdentity(new HoistIdentity(user.username, user.username))
     }
 
-    // Tomcat resolves these to pick a servlet, so such a path could be served from across a stateless path's boundary.
+    // Tomcat resolves dot segments to pick a servlet, so `/api/../admin` would cross a stateless path.
     private void ensureNoDotSegments(HttpServletRequest request) {
         if (urlPathHelper.getRequestUri(request).tokenize('/').any { it == '.' || it == '..' }) {
             throw new HttpException('Request path has a dot segment.', null, SC_BAD_REQUEST)

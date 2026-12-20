@@ -17,7 +17,6 @@ import io.xh.hoist.security.AccessAll
 import io.xh.hoist.security.AccessRequiresAllRoles
 import io.xh.hoist.security.AccessRequiresAnyRole
 import io.xh.hoist.security.AccessRequiresRole
-import io.xh.hoist.security.StatelessAuthentication
 import io.xh.hoist.security.StatelessOnly
 import io.xh.hoist.telemetry.trace.SpanRef
 import io.xh.hoist.user.HoistUser
@@ -29,6 +28,7 @@ import java.lang.annotation.Annotation
 import java.lang.reflect.Method
 
 import static io.xh.hoist.HoistFilter.REQUEST_SPAN_ATTR
+import static io.xh.hoist.security.BaseAuthenticationService.STATELESS_REQUEST_ATTR
 import static org.springframework.util.ReflectionUtils.findMethod
 
 @CompileStatic
@@ -56,8 +56,7 @@ class HoistInterceptor implements LogSupport {
         def req = getRequest()
         Class clazz = controllerClass?.clazz
 
-        // Must precede all other checks, so that nothing below can admit a session request.
-        if (clazz?.isAnnotationPresent(StatelessOnly) && !StatelessAuthentication.find(req)) {
+        if (clazz?.isAnnotationPresent(StatelessOnly) && !req.getAttribute(STATELESS_REQUEST_ATTR)) {
             throw new NotAuthenticatedException('This endpoint accepts only stateless requests.')
         }
 

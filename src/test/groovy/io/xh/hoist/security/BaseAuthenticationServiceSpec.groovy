@@ -95,7 +95,7 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
         service.allowRequest(req, response)
         identityService.username == 'bob'
         identityService.authUsername == 'bob'
-        StatelessAuthentication.find(req).identity.username == 'bob'
+        req.getAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR)
         req.getSession(false) == null
         service.sessionCalls == 0
     }
@@ -133,7 +133,7 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
         response.status == status
         response.contentAsString == ''
         identityService.username == null
-        StatelessAuthentication.find(req) == null
+        !req.getAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR)
         service.sessionCalls == 0
 
         where:
@@ -215,7 +215,7 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
         service.allowRequest(req, response)
         req.getSession(false) != null
         identityService.username == 'alice'
-        StatelessAuthentication.find(req) == null
+        !req.getAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR)
     }
 
     def 'an app with no stateless paths authenticates every request by session'() {
