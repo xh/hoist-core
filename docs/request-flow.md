@@ -147,13 +147,13 @@ before any controller action executes.
 
 The interceptor's `before()` method:
 
-1. **Checks `@Stateless`** — Throws `NotAuthenticatedException` (401) if the controller has this
-   annotation and the request was not authenticated as a stateless request.
-2. **Skips WebSocket handshakes and actuator endpoints** — WebSocket requests are identified by
+1. **Skips WebSocket handshakes and actuator endpoints** — WebSocket requests are identified by
    both the `upgrade: websocket` header and the configured WebSocket URI path. Neither is skipped
    if the request is mapped to a controller. These have their own security.
-3. **Resolves the controller action** — Looks up the `Method` object for the requested action. If
+2. **Resolves the controller action** — Looks up the `Method` object for the requested action. If
    the method doesn't exist, throws `NotFoundException` (404).
+3. **Checks `@Stateless`** — Throws `NotAuthenticatedException` (401) if the action or its
+   controller has this annotation and the request is not stateless, or the reverse.
 4. **Evaluates access annotations** — Checks the method first, then the class, for one of the
    access annotations. The first annotation found is used:
    - `@AccessAll` — Any authenticated user can access.

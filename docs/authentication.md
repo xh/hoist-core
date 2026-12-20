@@ -220,9 +220,9 @@ stateless request:
 - Impersonation does not apply. An attempt to start it, to call `setUser()`, or to log out, throws.
 - A CORS preflight needs no credentials. Grails answers it before Hoist authenticates.
 
-A stateless request can call any controller its user's roles allow. Mark a controller that serves
-only stateless requests with `@Stateless`, in addition to its access annotation. It then refuses
-(401) a request authenticated by session, on any of its routes:
+Mark each controller or action that serves stateless requests with `@Stateless`, in addition to its
+access annotation. A stateless request reaches only these endpoints, on any route, and they accept
+no other request. Either refusal returns a 401:
 
 ```groovy
 @Stateless

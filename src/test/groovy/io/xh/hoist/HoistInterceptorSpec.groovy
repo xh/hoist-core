@@ -43,6 +43,14 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         def list() {}
     }
 
+    @AccessAll
+    static class MixedApi {
+        def page() {}
+
+        @Stateless
+        def feed() {}
+    }
+
     def setup() {
         interceptor.identityService = identityService
     }
@@ -107,14 +115,35 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         interceptor.before()
     }
 
-    def 'other controllers accept a stateless request'() {
+    def 'other controllers refuse a stateless request'() {
         given:
         loginAs('bob')
         request.setAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR, true)
         route(SessionApi, 'list', '/session/list')
 
-        expect:
+        when:
         interceptor.before()
+
+        then:
+        def e = thrown(NotAuthenticatedException)
+        e.message.contains('does not accept stateless requests')
+    }
+
+    def 'on a controller with a @Stateless action, #action with stateless #stateless is allowed: #expected'() {
+        given:
+        loginAs('bob')
+        if (stateless) request.setAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR, true)
+        route(MixedApi, action, "/mixed/$action")
+
+        expect:
+        allowed(interceptor) == expected
+
+        where:
+        action | stateless | expected
+        'feed' | true      | true
+        'feed' | false     | false
+        'page' | false     | true
+        'page' | true      | false
     }
 
     def 'the Hoist WebSocket handshake passes'() {
@@ -187,6 +216,14 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
     //-------------------
     // Implementation
     //-------------------
+    private static boolean allowed(HoistInterceptor interceptor) {
+        try {
+            interceptor.before()
+        } catch (NotAuthenticatedException ignored) {
+            false
+        }
+    }
+
     private void route(Class controller, String action, String uri) {
         request.requestURI = uri
         request.setAttribute(GRAILS_CONTROLLER_CLASS, Stub(GrailsControllerClass) { getClazz() >> controller })

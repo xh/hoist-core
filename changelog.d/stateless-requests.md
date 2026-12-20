@@ -2,4 +2,4 @@
 
 * New `BaseAuthenticationService.authenticateStatelessRequest()` authenticates requests that carry
   their own credentials, such as an API key, with no HTTP session.
-* New `@Stateless` controller annotation limits a controller to these requests.
+* New `@Stateless` annotation marks the controllers and actions that serve these requests.

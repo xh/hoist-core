@@ -54,12 +54,6 @@ class HoistInterceptor implements LogSupport {
      */
     boolean before() {
         def req = getRequest()
-        Class clazz = controllerClass?.clazz
-
-        if (clazz?.isAnnotationPresent(Stateless) && !BaseAuthenticationService.isStatelessRequest(req)) {
-            throw new NotAuthenticatedException('This endpoint accepts only stateless requests.')
-        }
-
         // Exempt only requests with no controller, so the role check always runs for a controller.
         if (!controllerClass && (isWebSocketHandshake(req) || isActuator(req))) {
             return true
@@ -67,6 +61,7 @@ class HoistInterceptor implements LogSupport {
 
         // Get controller method
         HoistUser user = identityService.user
+        Class clazz = controllerClass?.clazz
         String actionNm = actionName ?: controllerClass?.defaultAction
         Method method = clazz && actionNm ? findMethod(clazz, actionNm) : null
 
@@ -80,6 +75,15 @@ class HoistInterceptor implements LogSupport {
 
         // Paranoia? This should already have been mapped to xh/notFound
         if (!method) throw new NotFoundException()
+
+        // Stateless requests reach only @Stateless endpoints, which accept nothing else.
+        def stateless = BaseAuthenticationService.isStatelessRequest(req)
+        if ((method.isAnnotationPresent(Stateless) || clazz.isAnnotationPresent(Stateless)) != stateless) {
+            throw new NotAuthenticatedException(stateless ?
+                'This endpoint does not accept stateless requests.' :
+                'This endpoint accepts only stateless requests.'
+            )
+        }
 
         // Eval security annotations, return true if allowed, or throw 403 (Forbidden).
         def ann = annotations.findResult {method.getAnnotation(it)} ?: annotations.findResult {clazz.getAnnotation(it)}
