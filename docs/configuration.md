@@ -516,7 +516,7 @@ List each environment in `xhAppInstances` as a root URL, or as an object that al
 
 The differ stores its own state in the `xhDifferConfig` config. Its `envSpecific` key lists the
 records whose values are meant to differ in each environment, such as a host name. The differ
-does not report those values as drift, and never copies them between environments.
+does not report those values as drift, and an update keeps the value of its target.
 
 ### Naming Conventions
 

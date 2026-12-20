@@ -45,6 +45,18 @@ class ConfigDiffServiceSpec extends Specification implements ServiceUnitTest<Con
         !AppConfig.findByName('retired')
     }
 
+    def 'accepts a typed value, as the Admin Console sends for int and bool configs'() {
+        when:
+        service.applyRemoteValues([
+            [name: 'limit', remoteValue: [name: 'limit', valueType: 'int', value: 50000, groupName: 'App']],
+            [name: 'enabled', remoteValue: [name: 'enabled', valueType: 'bool', value: true, groupName: 'App']]
+        ])
+
+        then:
+        AppConfig.findByName('limit').value == '50000'
+        AppConfig.findByName('enabled').value == 'true'
+    }
+
     def 'records one audit entry that names each config it changed'() {
         when:
         service.applyRemoteValues([
