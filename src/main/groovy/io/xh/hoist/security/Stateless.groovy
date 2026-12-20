@@ -10,11 +10,9 @@ package io.xh.hoist.security
 import java.lang.annotation.*
 
 /**
- * Controller annotation for stateless requests, which carry their own credentials and have no HTTP
- * session. On every route to the controller, Hoist ignores any session on the request, creates none,
- * and authenticates the request with {@link BaseAuthenticationService#authenticateStatelessRequest}.
- * It refuses (401) a request that arrives with only a session. Controller code should not use the
- * session either.
+ * Controller annotation for a controller that serves only stateless requests, as authenticated by
+ * {@link BaseAuthenticationService#authenticateStatelessRequest}. Refuses (401) any other request, on any route
+ * to the controller, so that a session cookie cannot reach it.
  *
  * Use in addition to an access annotation such as {@link AccessAll}, which is still required.
  */

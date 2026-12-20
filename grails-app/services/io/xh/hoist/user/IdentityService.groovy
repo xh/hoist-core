@@ -9,7 +9,6 @@ package io.xh.hoist.user
 
 import groovy.transform.CompileStatic
 import io.xh.hoist.BaseService
-import io.xh.hoist.HoistRoute
 import io.xh.hoist.config.ConfigService
 import io.xh.hoist.security.BaseAuthenticationService
 import io.xh.hoist.track.TrackService
@@ -27,8 +26,8 @@ import org.springframework.web.socket.WebSocketSession
  *
  * Implementation notes:
  * The session is the durable source of truth for identity, other than for stateless requests, which
- * have none - see {@link io.xh.hoist.security.Stateless}. Accessors read from a
- * per-thread {@link HoistIdentity} cache installed explicitly at each thread entry point:
+ * have none - see {@link BaseAuthenticationService#authenticateStatelessRequest}. Accessors read
+ * from a per-thread {@link HoistIdentity} cache installed explicitly at each thread entry point:
  * {@link io.xh.hoist.HoistFilter} (HTTP request), {@link io.xh.hoist.websocket.HoistWebSocketHandler}
  * (WS lifecycle callbacks), {@link io.xh.hoist.HoistPromiseFactory} (async {@code task} workers),
  * and {@link io.xh.hoist.cluster.ClusterTask} (cluster RPC). Mutating operations
@@ -210,13 +209,12 @@ class IdentityService extends BaseService {
 
     /**
      * Install thread identity from the given request's existing session (does not create one).
-     * Installs none for a stateless request, whose session must be ignored.
      * Called by {@link io.xh.hoist.HoistFilter} at request entry.
      *
      * @internal - not for application use
      */
     void installIdentityFromRequest(HttpServletRequest request) {
-        def session = HoistRoute.isStateless(request) ? null : request?.getSession(false)
+        def session = request?.getSession(false)
         installThreadIdentity(session?.getAttribute(IDENTITY_KEY) as HoistIdentity)
     }
 
@@ -241,7 +239,7 @@ class IdentityService extends BaseService {
     }
 
     private void ensureNotStatelessRequest(HttpServletRequest request) {
-        if (HoistRoute.isStateless(request)) {
+        if (BaseAuthenticationService.isStatelessRequest(request)) {
             throw new RuntimeException('Cannot change the user of a stateless request.')
         }
     }

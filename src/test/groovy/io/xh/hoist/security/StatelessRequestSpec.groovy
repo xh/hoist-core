@@ -10,14 +10,12 @@ package io.xh.hoist.security
 import grails.web.mapping.cors.GrailsCorsConfiguration
 import grails.web.mapping.cors.GrailsCorsFilter
 import io.xh.hoist.HoistFilter
-import io.xh.hoist.TestRoutes
 import io.xh.hoist.cluster.ClusterService
 import io.xh.hoist.cluster.InstanceState
 import io.xh.hoist.exception.NotAuthenticatedException
 import io.xh.hoist.telemetry.trace.TraceContextService
 import io.xh.hoist.test.HoistSpec
 import io.xh.hoist.test.fakes.TestUser
-import io.xh.hoist.user.HoistUser
 import io.xh.hoist.util.Utils
 import jakarta.servlet.http.HttpServlet
 import jakarta.servlet.http.HttpServletRequest
@@ -33,19 +31,18 @@ import java.net.http.HttpResponse
 
 /**
  * Tests stateless requests end to end, over an embedded Tomcat on a free port, with the real
- * `HoistFilter`. `/api` and `/orderApi` map to a stateless controller, which accepts the bearer
- * token `good` as user `bob`. `/open` authenticates by session, from an `X-User` header.
+ * `HoistFilter`. A request with an `X-Api-Key` header is stateless, and the key `good` is user `bob`.
+ * Any other request authenticates by session, from an `X-User` header.
  */
 class StatelessRequestSpec extends HoistSpec {
 
-    @Stateless
-    static class OrderApi {}
-
     static class AuthService extends BaseAuthenticationService {
-        protected HoistUser authenticateStatelessRequest(HttpServletRequest request) {
-            if (request.getHeader('Authorization') != 'Bearer good') throw new NotAuthenticatedException()
+        protected String authenticateStatelessRequest(HttpServletRequest request) {
+            def key = request.getHeader('X-Api-Key')
+            if (!key) return null
+            if (key != 'good') throw new NotAuthenticatedException()
             request.setAttribute('clientId', 'client1')
-            Utils.userService.find('bob')
+            return 'bob'
         }
 
         protected boolean completeAuthentication(HttpServletRequest request, HttpServletResponse response) {
@@ -74,9 +71,6 @@ class StatelessRequestSpec extends HoistSpec {
         def authService = new AuthService(identityService: identityService)
         identityService.authenticationService = authService
         registerBean('authenticationService', authService)
-        TestRoutes.use(TestRoutes.mappings { String uri ->
-            uri.startsWith('/api/') || uri.startsWith('/orderApi/') ? OrderApi : null
-        })
         start()
     }
 
@@ -86,9 +80,9 @@ class StatelessRequestSpec extends HoistSpec {
         ClusterService.instanceState = priorState
     }
 
-    def 'a request to a stateless controller is served as its user, and creates no session'() {
+    def 'a stateless request is served as its user, and creates no session'() {
         when:
-        def ret = get('/api/whoami', [Authorization: 'Bearer good'])
+        def ret = get('/api/whoami', ['X-Api-Key': 'good'])
 
         then:
         ret.statusCode() == 200
@@ -96,31 +90,27 @@ class StatelessRequestSpec extends HoistSpec {
         !ret.headers().firstValue('Set-Cookie').present
     }
 
-    def 'a live session neither admits nor identifies a request to a stateless controller'() {
+    def 'a stateless request neither uses nor changes a live session'() {
         given:
         def login = get('/open/whoami', ['X-User': 'alice'])
         def cookie = login.headers().firstValue('Set-Cookie').get().tokenize(';').first()
 
         expect:
         login.body() == 'alice|null'
-        get('/open/whoami', [Cookie: cookie]).body() == 'alice|null'
-        get('/api/whoami', [Cookie: cookie]).statusCode() == 401
-        get('/%61pi/whoami', [Cookie: cookie]).statusCode() == 401
-        get('/orderApi/whoami', [Cookie: cookie]).statusCode() == 401
-        get('/orderApi/whoami', [Authorization: 'Bearer good']).body() == 'bob|client1'
-        get('/api/whoami', [Cookie: cookie, Authorization: 'Bearer bad']).statusCode() == 401
-        get('/api/whoami', [Cookie: cookie, Authorization: 'Bearer good']).body() == 'bob|client1'
+        get('/api/whoami', [Cookie: cookie, 'X-Api-Key': 'good']).body() == 'bob|client1'
+        get('/api/whoami', [Cookie: cookie, 'X-Api-Key': 'bad']).statusCode() == 401
 
-        and: 'the session is unchanged'
+        and: 'the session is unchanged, and serves requests without the key on any path'
         get('/open/whoami', [Cookie: cookie]).body() == 'alice|null'
+        get('/api/whoami', [Cookie: cookie]).body() == 'alice|null'
     }
 
-    def 'a CORS preflight to a stateless controller needs no credentials, and a refusal carries CORS headers'() {
+    def 'a CORS preflight needs no credentials, and a refused stateless request carries CORS headers'() {
         given:
         def preflight = [
             Origin: 'https://other.example.com',
             'Access-Control-Request-Method': 'GET',
-            'Access-Control-Request-Headers': 'authorization'
+            'Access-Control-Request-Headers': 'x-api-key'
         ]
 
         expect:
@@ -129,7 +119,7 @@ class StatelessRequestSpec extends HoistSpec {
         allowOrigin(allowed) == 'https://other.example.com'
 
         and:
-        def refused = get('/api/whoami', [Origin: 'https://other.example.com'])
+        def refused = get('/api/whoami', [Origin: 'https://other.example.com', 'X-Api-Key': 'bad'])
         refused.statusCode() == 401
         allowOrigin(refused) == 'https://other.example.com'
     }
@@ -142,7 +132,7 @@ class StatelessRequestSpec extends HoistSpec {
         server = factory.getWebServer(
             corsFilter(),
             new FilterRegistrationBean(new HoistFilter()),
-            new ServletRegistrationBean(new WhoAmIServlet(), '/api/whoami', '/orderApi/whoami', '/open/whoami')
+            new ServletRegistrationBean(new WhoAmIServlet(), '/api/whoami', '/open/whoami')
         )
         server.start()
     }

@@ -8,7 +8,6 @@ package io.xh.hoist.security
 
 import groovy.transform.CompileStatic
 import io.xh.hoist.BaseService
-import io.xh.hoist.HoistRoute
 import io.xh.hoist.exception.HttpException
 import io.xh.hoist.exception.NotAuthenticatedException
 import io.xh.hoist.exception.NotAuthorizedException
@@ -32,6 +31,9 @@ import static org.apache.hc.core5.http.HttpStatus.SC_SERVER_ERROR
  */
 @CompileStatic
 abstract class BaseAuthenticationService extends BaseService {
+
+    /** @internal */
+    static final String STATELESS_REQUEST_ATTR = 'xhStatelessRequest'
 
     IdentityService identityService
 
@@ -70,23 +72,27 @@ abstract class BaseAuthenticationService extends BaseService {
 
 
     /**
-     * Authenticate a request to a controller marked {@link Stateless}, from the
-     * credentials it carries, such as a token, an API key or a client certificate. Hoist calls this for
-     * every such request, ignores any session on it, creates none, and never calls
-     * {@link #completeAuthentication}. Any instance in the cluster can serve the request.
+     * Authenticate a stateless request: one that carries its own credentials, such as a token, an API
+     * key or a client certificate, and has no HTTP session. Override to recognize these requests by a
+     * signal that the app's own client never sends, such as a dedicated header, and check their
+     * credentials. Hoist calls this for every request, before any other authentication.
+     *
+     * Return null for any request without the signal, quickly. Hoist then authenticates it by session.
+     * For a stateless request, Hoist ignores any session, creates none, and never calls
+     * {@link #completeAuthentication}. Any instance in the cluster can serve it.
      *
      * Throw `NotAuthenticatedException` for missing or invalid credentials, or `NotAuthorizedException`
      * for valid credentials that do not permit this request. Any other `HttpException` returns its own
      * status, including one from a failed call to an identity provider. Other exceptions return a 500.
      *
      * Implementations may set request attributes, such as a token's expiry, for use by controllers.
+     * Do not call setUser() from this method.
      *
-     * Do not call setUser() from this method. The returned user applies to this request only.
-     *
-     * @return the authenticated user, which `UserService.find()` must also resolve by username. Hoist
-     *      refuses a null or unresolved user with a 401, and an inactive user with a 403.
+     * @return the username of the authenticated user, or null if this is not a stateless request.
+     *      Hoist refuses a username that `UserService.find()` cannot resolve with a 401, and an
+     *      inactive user with a 403.
      */
-    protected HoistUser authenticateStatelessRequest(HttpServletRequest request) {
+    protected String authenticateStatelessRequest(HttpServletRequest request) {
         return null
     }
 
@@ -129,17 +135,9 @@ abstract class BaseAuthenticationService extends BaseService {
      */
     boolean allowRequest(HttpServletRequest request, HttpServletResponse response) {
         try {
-            if (HoistRoute.isStateless(request)) {
-                completeStatelessAuthentication(request)
-                return true
-            }
-
-            if (identityService.authUser || isWhitelist(request)) {
-                return true
-            }
-
-            if (!completeAuthentication(request, response)) {
-                return false
+            if (!completeStatelessAuthentication(request)) {
+                if (identityService.authUser || isWhitelist(request)) return true
+                if (!completeAuthentication(request, response)) return false
             }
 
             if (!identityService.authUser) {
@@ -165,6 +163,11 @@ abstract class BaseAuthenticationService extends BaseService {
     protected void setUser(HttpServletRequest request, HoistUser user) {
         ensureActive(user)
         identityService.noteUserAuthenticated(request, user)
+    }
+
+    /** True if this request was authenticated by {@link #authenticateStatelessRequest}. */
+    static boolean isStatelessRequest(HttpServletRequest request) {
+        request?.getAttribute(STATELESS_REQUEST_ATTR) as boolean
     }
 
     /**
@@ -206,14 +209,26 @@ abstract class BaseAuthenticationService extends BaseService {
     //------------------------
     // Implementation
     //------------------------
-    private void completeStatelessAuthentication(HttpServletRequest request) {
-        def user = authenticateStatelessRequest(request)
+    /** Authenticate this request if it is stateless. False if it is not. */
+    private boolean completeStatelessAuthentication(HttpServletRequest request) {
+        // While the app checks the request, hide its session user, and refuse any write to its session.
+        def sessionIdentity = identityService.threadIdentity.get()
+        identityService.installThreadIdentity(null)
+        request.setAttribute(STATELESS_REQUEST_ATTR, true)
 
-        if (!user) throw new NotAuthenticatedException()
-        ensureActive(user)
-        if (!Utils.userService.find(user.username)) throw new NotAuthenticatedException()
+        def username = authenticateStatelessRequest(request)
+        if (!username) {
+            request.removeAttribute(STATELESS_REQUEST_ATTR)
+            identityService.installThreadIdentity(sessionIdentity)
+            return false
+        }
 
-        identityService.installThreadIdentity(new HoistIdentity(user.username, user.username))
+        def user = Utils.userService.find(username)
+        if (user) {
+            ensureActive(user)
+            identityService.installThreadIdentity(new HoistIdentity(username, username))
+        }
+        return true
     }
 
     private void ensureActive(HoistUser user) {

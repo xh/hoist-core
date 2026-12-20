@@ -1,5 +1,5 @@
 ### 🎁 New Features
 
-* New `@Stateless` controller annotation serves each request with no HTTP session. Apps authenticate
-  these requests from the credentials each carries, in
-  `BaseAuthenticationService.authenticateStatelessRequest()`.
+* New `BaseAuthenticationService.authenticateStatelessRequest()` authenticates requests that carry
+  their own credentials, such as an API key, with no HTTP session.
+* New `@Stateless` controller annotation limits a controller to these requests.

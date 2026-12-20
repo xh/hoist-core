@@ -15,6 +15,7 @@ import io.xh.hoist.exception.NotAuthorizedException
 import io.xh.hoist.exception.NotFoundException
 import io.xh.hoist.security.AccessAll
 import io.xh.hoist.security.AccessRequiresRole
+import io.xh.hoist.security.BaseAuthenticationService
 import io.xh.hoist.security.Stateless
 import io.xh.hoist.test.HoistUnitTest
 import io.xh.hoist.test.fakes.TestUser
@@ -81,7 +82,7 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
     def 'a stateless controller admits a stateless request, subject to its access annotations'() {
         given:
         loginAs('bob')
-        TestRoutes.route(request, StatelessApi)
+        request.setAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR, true)
 
         when:
         route(StatelessApi, 'list', '/api/list')
@@ -106,43 +107,14 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         interceptor.before()
     }
 
-    def 'a stateless request routed to another stateless controller is refused'() {
+    def 'other controllers accept a stateless request'() {
         given:
         loginAs('bob')
-        TestRoutes.route(request, StatelessApi)
-        route(InheritedStatelessApi, 'list', '/inheritedStateless/list')
-
-        when:
-        interceptor.before()
-
-        then:
-        thrown(NotAuthenticatedException)
-    }
-
-    def 'a stateless request is refused where Grails finds no controller'() {
-        given:
-        TestRoutes.route(request, StatelessApi)
-        request.requestURI = '/xhWebSocket'
-        request.addHeader('upgrade', 'websocket')
-
-        when:
-        interceptor.before()
-
-        then:
-        thrown(NotAuthenticatedException)
-    }
-
-    def 'other controllers refuse a request authenticated as stateless'() {
-        given:
-        loginAs('bob')
-        TestRoutes.route(request, StatelessApi)
+        request.setAttribute(BaseAuthenticationService.STATELESS_REQUEST_ATTR, true)
         route(SessionApi, 'list', '/session/list')
 
-        when:
+        expect:
         interceptor.before()
-
-        then:
-        thrown(NotAuthenticatedException)
     }
 
     def 'the Hoist WebSocket handshake passes'() {

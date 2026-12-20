@@ -28,10 +28,10 @@ import static io.xh.hoist.util.Utils.traceContextService
 /**
  * Main Filter for all requests in Hoist.
  *
- * Wraps the entire request pipeline — resolving the request's {@link HoistRoute}, restoring W3C
- * trace context, enforcing security and cluster readiness, dispatching to Grails, and catching
- * uncaught exceptions. When tracing is enabled, also creates the SERVER span for the request,
- * captures any exception, and stamps HTTP semantic-convention attributes.
+ * Wraps the entire request pipeline — restoring W3C trace context, enforcing security and
+ * cluster readiness, dispatching to Grails, and catching uncaught exceptions. When tracing
+ * is enabled, also creates the SERVER span for the request, captures any exception, and
+ * stamps HTTP semantic-convention attributes.
  */
 @CompileStatic
 class HoistFilter implements Filter, LogSupport {
@@ -48,7 +48,6 @@ class HoistFilter implements Filter, LogSupport {
 
         try {
             rethrowErrorDispatches(httpRequest)
-            HoistRoute.resolve(httpRequest)
 
             // Always restore trace context, but conditionally add span here.
             try (def scope = traceContextService.restoreContextFromRequest(httpRequest)) {
@@ -85,14 +84,13 @@ class HoistFilter implements Filter, LogSupport {
     }
 
     private void handleRequestTraced(HttpServletRequest req, HttpServletResponse res, FilterChain chain) {
-        // Span published on request, so that BaseController can record handled exceptions onto it.
-        def route = HoistRoute.forRequest(req)
+        // Span published on request: HoistInterceptor renames it post-routing
+        // (e.g. "GET app/config"); BaseController records handled exceptions onto it.
         traceService.withSpan(
-            name: route ? "$req.method $route.name" : req.method,
+            name: req.method,
             kind: SERVER,
             tags: [
                 'http.request.method': req.method,
-                'http.route'         : route?.name,
                 'url.path'           : req.requestURI,
                 'url.scheme'         : req.scheme,
                 'server.address'     : req.serverName,

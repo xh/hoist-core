@@ -17,7 +17,9 @@ import io.xh.hoist.security.AccessAll
 import io.xh.hoist.security.AccessRequiresAllRoles
 import io.xh.hoist.security.AccessRequiresAnyRole
 import io.xh.hoist.security.AccessRequiresRole
+import io.xh.hoist.security.BaseAuthenticationService
 import io.xh.hoist.security.Stateless
+import io.xh.hoist.telemetry.trace.SpanRef
 import io.xh.hoist.user.HoistUser
 import io.xh.hoist.user.IdentityService
 import io.xh.hoist.websocket.HoistWebSocketConfigurer
@@ -26,6 +28,7 @@ import jakarta.servlet.http.HttpServletRequest
 import java.lang.annotation.Annotation
 import java.lang.reflect.Method
 
+import static io.xh.hoist.HoistFilter.REQUEST_SPAN_ATTR
 import static org.springframework.util.ReflectionUtils.findMethod
 
 @CompileStatic
@@ -53,11 +56,8 @@ class HoistInterceptor implements LogSupport {
         def req = getRequest()
         Class clazz = controllerClass?.clazz
 
-        // Grails must route a stateless request, and any request to a stateless controller, to the
-        // controller HoistFilter authenticated it for.
-        def route = HoistRoute.forRequest(req)
-        if ((route?.stateless || clazz?.isAnnotationPresent(Stateless)) && route?.controllerClass != clazz) {
-            throw new NotAuthenticatedException('Request was not routed to the controller it was authenticated for.')
+        if (clazz?.isAnnotationPresent(Stateless) && !BaseAuthenticationService.isStatelessRequest(req)) {
+            throw new NotAuthenticatedException('This endpoint accepts only stateless requests.')
         }
 
         // Exempt only requests with no controller, so the role check always runs for a controller.
@@ -69,6 +69,14 @@ class HoistInterceptor implements LogSupport {
         HoistUser user = identityService.user
         String actionNm = actionName ?: controllerClass?.defaultAction
         Method method = clazz && actionNm ? findMethod(clazz, actionNm) : null
+
+        // Stamp the SERVER span (created by HoistFilter) now that route mapping is known.
+        def span = req.getAttribute(REQUEST_SPAN_ATTR) as SpanRef
+        if (span && controllerName) {
+            def route = "$controllerName/${actionNm ?: 'index'}"
+            span.updateName("${req.method} $route")
+            span.setTag('http.route', route)
+        }
 
         // Paranoia? This should already have been mapped to xh/notFound
         if (!method) throw new NotFoundException()

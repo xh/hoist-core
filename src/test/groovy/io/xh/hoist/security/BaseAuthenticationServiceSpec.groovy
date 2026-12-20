@@ -7,27 +7,18 @@
 
 package io.xh.hoist.security
 
-import io.xh.hoist.HoistRoute
 import io.xh.hoist.exception.ExternalHttpException
 import io.xh.hoist.exception.NotAuthenticatedException
 import io.xh.hoist.exception.NotAuthorizedException
 import io.xh.hoist.test.HoistSpec
 import io.xh.hoist.test.fakes.TestUser
-import io.xh.hoist.user.HoistUser
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
 
-import static io.xh.hoist.TestRoutes.route
-
 /** Tests how {@link BaseAuthenticationService} admits requests by session and as stateless requests. */
 class BaseAuthenticationServiceSpec extends HoistSpec {
-
-    @Stateless
-    static class OrderApi {}
-
-    static class Orders {}
 
     static class SessionOnlyAuthenticationService extends BaseAuthenticationService {
         int sessionCalls = 0
@@ -41,9 +32,9 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
     }
 
     static class StatelessAuthenticationService extends SessionOnlyAuthenticationService {
-        Closure<HoistUser> hook = { null }
+        Closure<String> hook = { null }
 
-        protected HoistUser authenticateStatelessRequest(HttpServletRequest request) { hook(request) }
+        protected String authenticateStatelessRequest(HttpServletRequest request) { hook(request) }
     }
 
     static class WhitelistAuthenticationService extends SessionOnlyAuthenticationService {
@@ -54,7 +45,7 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
     MockHttpServletResponse response = new MockHttpServletResponse()
 
     def setup() {
-        testUserService.add(new TestUser('alice'), new TestUser('bob'))
+        testUserService.add(new TestUser('alice'), new TestUser('bob'), new TestUser('dave').tap { active = false })
         useService(service)
     }
 
@@ -63,27 +54,27 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
     //-------------------
     def 'an accepted request installs its user for that request, and creates no session'() {
         given:
-        service.hook = { new TestUser('bob') }
-        def req = statelessRequest()
+        service.hook = { 'bob' }
+        def req = request('/api/orders')
 
         expect:
         service.allowRequest(req, response)
         identityService.username == 'bob'
         identityService.authUsername == 'bob'
-        HoistRoute.isStateless(req)
+        BaseAuthenticationService.isStatelessRequest(req)
         req.getSession(false) == null
         service.sessionCalls == 0
     }
 
     def 'a stateless request ignores the user of a live session'() {
         given:
-        def req = statelessRequest()
+        def req = request('/api/orders')
         def session = sessionFor('alice')
         req.session = session
 
         when:
         String userInHook = 'unset'
-        service.hook = { userInHook = identityService.username; new TestUser('bob') }
+        service.hook = { userInHook = identityService.username; 'bob' }
         identityService.installIdentityFromRequest(req)
         def allowed = service.allowRequest(req, response)
 
@@ -99,7 +90,7 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
     def 'a stateless request is refused with #status when the hook #reason, despite a live session'() {
         given:
         service.hook = hook
-        def req = statelessRequest()
+        def req = request('/api/orders')
         req.session = sessionFor('alice')
         identityService.installIdentityFromRequest(req)
 
@@ -112,29 +103,42 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
 
         where:
         reason                       | status | hook
-        'returns no user'            | 401    | { null }
-        'returns an inactive user'   | 403    | { new TestUser('bob').tap { active = false } }
-        'returns an unknown user'    | 401    | { new TestUser('carol') }
+        'returns an inactive user'   | 403    | { 'dave' }
+        'returns an unknown user'    | 401    | { 'carol' }
         'finds credentials invalid'  | 401    | { throw new NotAuthenticatedException() }
-        'finds they lack scope'      | 403   | { throw new NotAuthorizedException() }
+        'finds they lack scope'      | 403    | { throw new NotAuthorizedException() }
         'fails'                      | 500    | { throw new IllegalStateException('bug') }
         'cannot reach its provider'  | 500    | { throw new ExternalHttpException('down', null) }
     }
 
-    def 'a whitelisted path routed to a stateless controller still needs the hook to accept it'() {
+    def 'a request the hook does not recognize keeps its session user, which the hook does not see'() {
         given:
-        def req = request('/xh/version')
-        route(req, OrderApi)
+        def req = request('/api/orders')
+        req.session = sessionFor('alice')
+        identityService.installIdentityFromRequest(req)
+        String userInHook = 'unset'
+        service.hook = { userInHook = identityService.username; null }
 
         expect:
-        !service.allowRequest(req, response)
+        service.allowRequest(req, response)
+        userInHook == null
+        identityService.username == 'alice'
+        !BaseAuthenticationService.isStatelessRequest(req)
+    }
+
+    def 'a stateless request to a whitelisted path still needs valid credentials'() {
+        given:
+        service.hook = { throw new NotAuthenticatedException() }
+
+        expect:
+        !service.allowRequest(request('/xh/version'), response)
         response.status == 401
     }
 
     def 'the user of a stateless request cannot be written to a session'() {
         given:
-        service.hook = { HttpServletRequest r -> service.setUser(r, new TestUser('bob')); new TestUser('bob') }
-        def req = statelessRequest()
+        service.hook = { HttpServletRequest r -> service.setUser(r, new TestUser('bob')); 'bob' }
+        def req = request('/api/orders')
 
         expect:
         !service.allowRequest(req, response)
@@ -145,20 +149,19 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
     //-------------------
     // Other requests
     //-------------------
-    def 'requests to other controllers authenticate by session'() {
+    def 'other requests authenticate by session'() {
         given:
-        def req = request('/orders/list')
-        route(req, Orders, 'list')
+        def req = request('/api/orders')
         req.addHeader('X-User', 'alice')
 
         expect:
         service.allowRequest(req, response)
         req.getSession(false) != null
         identityService.username == 'alice'
-        !HoistRoute.isStateless(req)
+        service.sessionCalls == 1
     }
 
-    def 'a request with no route authenticates by session'() {
+    def 'an app that recognizes no stateless requests authenticates every request by session'() {
         given:
         def sessionOnly = new SessionOnlyAuthenticationService()
         useService(sessionOnly)
@@ -215,12 +218,6 @@ class BaseAuthenticationServiceSpec extends HoistSpec {
 
     private MockHttpServletRequest request(String uri, String contextPath = '') {
         new MockHttpServletRequest('GET', uri).tap { it.contextPath = contextPath }
-    }
-
-    private MockHttpServletRequest statelessRequest() {
-        def req = request('/api/orders')
-        route(req, OrderApi, 'list')
-        return req
     }
 
     private sessionFor(String username) {
