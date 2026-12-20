@@ -123,7 +123,7 @@ class BootStrap implements LogSupport {
                 defaultValue: [],
                 clientVisible: true,
                 groupName: 'xh.io',
-                note: 'List of root URLs for this app\'s deployments in other environments. Offered as remote targets by the Admin Console\'s "Compare w/ Remote" tools.'
+                note: 'This app\'s deployments in other environments, for the Admin Console\'s "Compare Environments" tools. List each as a root URL, or as an object with a `name` and a `url`.'
             ),
             new ConfigSpec(
                 name: 'xhAppTimeZone',
@@ -162,6 +162,13 @@ class BootStrap implements LogSupport {
                 typedClass: ConnPoolMonitoringConfig,
                 groupName: 'xh.io',
                 note: 'Configures built-in monitoring of the JDBC connection pool, including how often to snapshot pool stats and how many snapshots to retain.'
+            ),
+            new ConfigSpec(
+                name: 'xhDifferConfig',
+                valueType: 'json',
+                defaultValue: [envSpecific: [:]],
+                groupName: 'xh.io',
+                note: 'State of the Admin Console\'s "Compare Environments" tools. `envSpecific` lists, by record type, the configs, preferences and JSON blobs whose values are meant to differ in each environment. Maintained from those tools.'
             ),
             new ConfigSpec(
                 name: 'xhEmailDefaultDomain',

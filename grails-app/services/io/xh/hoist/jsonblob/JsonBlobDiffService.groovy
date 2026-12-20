@@ -12,8 +12,12 @@ import io.xh.hoist.BaseService
 
 class JsonBlobDiffService extends BaseService implements DataBinder {
 
+    def trackService
+
     @Transactional
     void applyRemoteValues(List records) {
+        List<String> created = [], updated = [], deleted = []
+
         records.each {rec ->
             def blob = JsonBlob.findByTypeAndOwnerAndNameAndArchivedDate(rec.type, rec.owner, rec.name, rec.archivedDate),
                 vals = rec.remoteValue
@@ -22,8 +26,9 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
             if (!blob) {
                 blob = new JsonBlob(vals)
                 blob.lastUpdatedBy = authUsername
-                blob.save(flush:true)
+                blob.save(flush: true, failOnError: true)
                 logInfo("JsonBlob '${blob.name}' created")
+                created << blob.name
                 return
             }
 
@@ -31,8 +36,9 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
             if (vals) {
                 bindData(blob, vals)
                 blob.lastUpdatedBy = authUsername
-                blob.save(flush:true)
+                blob.save(flush: true, failOnError: true)
                 logInfo("JsonBlob '${blob.name}' updated")
+                updated << blob.name
                 return
             }
 
@@ -41,9 +47,16 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
                 def name = blob.name
                 blob.delete(flush:true)
                 logInfo("JsonBlob '${name}' deleted")
+                deleted << name
                 return
             }
         }
+
+        trackService.track(
+            msg: "Applied ${records.size()} JSON blob changes from another environment",
+            category: 'Audit',
+            data: [created: created, updated: updated, deleted: deleted]
+        )
     }
 
 }

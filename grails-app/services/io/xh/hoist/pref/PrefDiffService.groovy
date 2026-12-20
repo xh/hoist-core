@@ -13,8 +13,12 @@ import io.xh.hoist.BaseService
 
 class PrefDiffService extends BaseService implements DataBinder {
 
+    def trackService
+
     @Transactional
     void applyRemoteValues(List records) {
+        List<String> created = [], updated = [], deleted = []
+
         records.each {rec ->
             def pref = Preference.findByName(rec.name),
                 vals = rec.remoteValue
@@ -23,8 +27,9 @@ class PrefDiffService extends BaseService implements DataBinder {
             if (!pref) {
                 pref = new Preference(vals)
                 pref.lastUpdatedBy = authUsername
-                pref.save(flush:true)
+                pref.save(flush: true, failOnError: true)
                 logInfo("Pref '${pref.name}' created")
+                created << pref.name
                 return
             }
 
@@ -32,8 +37,9 @@ class PrefDiffService extends BaseService implements DataBinder {
             if (vals) {
                 bindData(pref, vals)
                 pref.lastUpdatedBy = authUsername
-                pref.save(flush:true)
+                pref.save(flush: true, failOnError: true)
                 logInfo("Pref '${pref.name}' updated")
+                updated << pref.name
                 return
             }
 
@@ -42,8 +48,15 @@ class PrefDiffService extends BaseService implements DataBinder {
                 def name = pref.name
                 pref.delete(flush:true)
                 logInfo("Pref '${name}' deleted")
+                deleted << name
                 return
             }
         }
+
+        trackService.track(
+            msg: "Applied ${records.size()} preference changes from another environment",
+            category: 'Audit',
+            data: [created: created, updated: updated, deleted: deleted]
+        )
     }
 }

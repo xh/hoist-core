@@ -499,6 +499,25 @@ configs.
 An internal implementation service that powers the Admin Console's "Config Differ" tool, enabling
 comparison and synchronization of configs across environments.
 
+The differ runs in the admin's browser. It reads the configs of each environment listed in
+`xhAppInstances`, with the admin's own session in that environment, and writes the changes the
+admin applies. Each environment enforces its own roles: reading requires `HOIST_ADMIN_READER` and
+writing requires `HOIST_ADMIN`. A write records an `Audit` activity entry that names each config
+created, updated and deleted.
+
+List each environment in `xhAppInstances` as a root URL, or as an object that also names it:
+
+```json
+[
+    {"name": "UAT", "url": "https://app-uat.example.com"},
+    {"name": "Production", "url": "https://app.example.com"}
+]
+```
+
+The differ stores its own state in the `xhDifferConfig` config. Its `envSpecific` key lists the
+records whose values are meant to differ in each environment, such as a host name. The differ
+does not report those values as drift, and never copies them between environments.
+
 ### Naming Conventions
 
 Hoist's own framework configs are prefixed with `xh` (e.g., `xhActivityTrackingConfig`,

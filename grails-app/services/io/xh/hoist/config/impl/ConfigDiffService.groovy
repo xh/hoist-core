@@ -21,8 +21,12 @@ import io.xh.hoist.config.AppConfig
  */
 class ConfigDiffService extends BaseService implements DataBinder {
 
+    def trackService
+
     @Transactional
     void applyRemoteValues(List records) {
+        List<String> created = [], updated = [], deleted = []
+
         records.each {rec ->
             def config = AppConfig.findByName(rec.name),
                 vals = rec.remoteValue
@@ -33,6 +37,7 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
                 logInfo("Config '${config.name}' created")
+                created << config.name
                 return
             }
 
@@ -42,6 +47,7 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
                 logInfo("Config '${config.name}' updated")
+                updated << config.name
                 return
             }
 
@@ -50,8 +56,15 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 def name = config.name
                 config.delete(flush:true)
                 logInfo("Config '${name}' deleted")
+                deleted << name
                 return
             }
         }
+
+        trackService.track(
+            msg: "Applied ${records.size()} config changes from another environment",
+            category: 'Audit',
+            data: [created: created, updated: updated, deleted: deleted]
+        )
     }
 }
