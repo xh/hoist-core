@@ -11,7 +11,10 @@ import grails.web.mapping.UrlMapping
 import grails.web.mapping.UrlMappingInfo
 import grails.web.mapping.UrlMappingsHolder
 import io.xh.hoist.security.Stateless
+import jakarta.servlet.http.HttpServletRequest
 import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.web.context.request.RequestContextHolder
+import org.springframework.web.context.request.ServletRequestAttributes
 import spock.lang.Specification
 
 import static io.xh.hoist.TestRoutes.controllerMatch
@@ -72,6 +75,23 @@ class HoistRouteSpec extends Specification {
         'redirect' | mapping(redirect: '/other')
         'view'     | mapping(view: 'orders')
         'URI'      | mapping(uri: '/other')
+    }
+
+    def 'Grails sees the request while it matches, and the request context is restored after'() {
+        given:
+        def req = new MockHttpServletRequest('PUT', '/rest/orders/1')
+        HttpServletRequest seen = null
+
+        when:
+        HoistRoute.resolve(req, urlMappings)
+
+        then:
+        1 * urlMappings.matchAll(*_) >> {
+            seen = (RequestContextHolder.requestAttributes as ServletRequestAttributes).request
+            new UrlMappingInfo[0]
+        }
+        seen.is(req)
+        RequestContextHolder.requestAttributes == null
     }
 
     def 'a controller without the annotation is not stateless'() {

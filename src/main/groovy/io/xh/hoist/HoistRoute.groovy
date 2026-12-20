@@ -9,10 +9,13 @@ package io.xh.hoist
 
 import grails.web.http.HttpHeaders
 import grails.web.mapping.UrlMapping
+import grails.web.mapping.UrlMappingInfo
 import grails.web.mapping.UrlMappingsHolder
 import groovy.transform.CompileStatic
 import io.xh.hoist.security.Stateless
 import org.grails.web.mapping.mvc.GrailsControllerUrlMappingInfo
+import org.springframework.web.context.request.RequestContextHolder
+import org.springframework.web.context.request.ServletRequestAttributes
 import org.springframework.web.util.UrlPathHelper
 
 import jakarta.servlet.http.HttpServletRequest
@@ -59,11 +62,20 @@ class HoistRoute {
      * the request. Grails' matcher identifies a controller without a Grails web request.
      */
     static HoistRoute resolve(HttpServletRequest request, UrlMappingsHolder urlMappings) {
-        def infos = urlMappings.matchAll(
-            urlPathHelper.getPathWithinApplication(request),
-            request.method,
-            request.getHeader(HttpHeaders.ACCEPT_VERSION) ?: UrlMapping.ANY_VERSION
-        )
+        // Grails reads the request from here to select an action by HTTP method, as `/rest/` mappings do.
+        def priorAttributes = RequestContextHolder.requestAttributes
+        RequestContextHolder.requestAttributes = new ServletRequestAttributes(request)
+        UrlMappingInfo[] infos
+        try {
+            infos = urlMappings.matchAll(
+                urlPathHelper.getPathWithinApplication(request),
+                request.method,
+                request.getHeader(HttpHeaders.ACCEPT_VERSION) ?: UrlMapping.ANY_VERSION
+            )
+        } finally {
+            RequestContextHolder.requestAttributes = priorAttributes
+        }
+
         def info = infos.find { it && (it.redirectInfo || it instanceof GrailsControllerUrlMappingInfo || it.viewName || it.URI) },
             route = info instanceof GrailsControllerUrlMappingInfo ? new HoistRoute(info) : null
         request.setAttribute(REQUEST_ATTR, route)
