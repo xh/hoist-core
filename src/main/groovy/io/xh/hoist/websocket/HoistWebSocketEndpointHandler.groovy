@@ -91,22 +91,22 @@ class HoistWebSocketEndpointHandler extends WebSocketHandlerDecorator implements
             endpoint.sendTimeLimitMs,
             endpoint.bufferSizeLimitBytes
         )
-        withIdentity(session) { delegate.afterConnectionEstablished(it) }
+        withIdentity(session) { this.delegate.afterConnectionEstablished(it) }
     }
 
     @Override
     void handleMessage(WebSocketSession session, WebSocketMessage<?> message) throws Exception {
-        withIdentity(session) { delegate.handleMessage(it, message) }
+        withIdentity(session) { this.delegate.handleMessage(it, message) }
     }
 
     @Override
     void handleTransportError(WebSocketSession session, Throwable exception) throws Exception {
-        withIdentity(session) { delegate.handleTransportError(it, exception) }
+        withIdentity(session) { this.delegate.handleTransportError(it, exception) }
     }
 
     @Override
     void afterConnectionClosed(WebSocketSession session, CloseStatus closeStatus) throws Exception {
-        withIdentity(session) { delegate.afterConnectionClosed(it, closeStatus) }
+        withIdentity(session) { this.delegate.afterConnectionClosed(it, closeStatus) }
     }
 
     //------------------------
@@ -119,7 +119,8 @@ class HoistWebSocketEndpointHandler extends WebSocketHandlerDecorator implements
         try {
             callback.call((session.attributes[MANAGED_SESSION_KEY] ?: session) as WebSocketSession)
         } catch (SessionLimitExceededException e) {
-            // ManagedWebSocketSession closes the session past its limit. If rethrown, Spring would close this one.
+            // ManagedWebSocketSession closes the stalled session. If rethrown, Spring would also
+            // close the session of this callback.
             logWarn('A send passed a session limit', e)
         } finally {
             identityService.installThreadIdentity(priorIdentity)

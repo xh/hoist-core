@@ -28,7 +28,7 @@ import org.springframework.web.socket.WebSocketHandler
 @CompileStatic
 interface HoistWebSocketEndpoint {
 
-    /** Path of this endpoint below the context path, e.g. `/api/updates`. */
+    /** Path of this endpoint below the context path, such as `/api/updates`. */
     String getPath()
 
     /**
