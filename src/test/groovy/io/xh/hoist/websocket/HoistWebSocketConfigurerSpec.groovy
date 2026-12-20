@@ -7,7 +7,7 @@
 
 package io.xh.hoist.websocket
 
-import io.xh.hoist.configuration.InstanceConfigOverride
+import grails.web.mapping.cors.GrailsCorsConfiguration
 import org.apache.tomcat.websocket.server.WsSci
 import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory
 import org.springframework.boot.web.server.WebServer
@@ -24,34 +24,32 @@ import java.util.concurrent.ExecutionException
 import static java.util.concurrent.TimeUnit.SECONDS
 
 /**
- * Tests the origins that {@link HoistWebSocketConfigurer} allows to open `/xhWebSocket`, over an
- * embedded Tomcat on a free port.
+ * Tests that {@link HoistWebSocketConfigurer} allows the app's CORS origins to open `/xhWebSocket`,
+ * over an embedded Tomcat on a free port.
  */
 class HoistWebSocketConfigurerSpec extends Specification {
 
-    InstanceConfigOverride instanceConfig = new InstanceConfigOverride()
     HttpClient http = HttpClient.newHttpClient()
     WebServer server
 
     def cleanup() {
         server?.stop()
         http.shutdownNow()
-        instanceConfig.clear()
     }
 
-    def 'a handshake from an origin outside allowedOrigins is refused'() {
+    def 'a handshake from an origin outside the CORS origins is refused'() {
         given:
-        instanceConfig.set('allowedOrigins', 'https://good.example.com')
-        start()
+        start(allowedOrigins: ['https://good.example.com'], allowedOriginPatterns: ['https://*.example.org'])
 
         expect:
         handshakeStatus('https://bad.example.com') == 403
         handshakeStatus('https://good.example.com') == 101
+        handshakeStatus('https://any.example.org') == 101
     }
 
-    def 'any origin is allowed by default'() {
+    def 'any origin is allowed with the default CORS config'() {
         given:
-        start()
+        start(allowedOriginPatterns: ['*'])
 
         expect:
         handshakeStatus('https://any.example.com') == 101
@@ -60,9 +58,12 @@ class HoistWebSocketConfigurerSpec extends Specification {
     //-------------------
     // Implementation
     //-------------------
-    private void start() {
+    private void start(Map corsConfig) {
+        def cors = new GrailsCorsConfiguration()
+        corsConfig.each { k, v -> cors[k] = v }
         def ctx = new AnnotationConfigWebApplicationContext()
         ctx.register(HoistWebSocketConfigurer)
+        ctx.addBeanFactoryPostProcessor { it.registerSingleton('grailsCorsConfiguration', cors) }
         def dispatcher = new ServletRegistrationBean(new DispatcherServlet(ctx), '/'),
             factory = new TomcatServletWebServerFactory(0)
         dispatcher.loadOnStartup = 1

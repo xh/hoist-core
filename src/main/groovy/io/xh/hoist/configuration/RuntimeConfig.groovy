@@ -25,9 +25,6 @@ class RuntimeConfig {
     static void defaultConfig(Script script) {
         withDelegate(script) {
             grails.serverURL = getInstanceConfig('serverURL')
-            if (AllowedOrigins.configured) {
-                grails.cors.allowedOriginPatterns = AllowedOrigins.patterns
-            }
         }
     }
 
