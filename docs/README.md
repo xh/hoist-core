@@ -140,6 +140,7 @@ breaking changes, before/after code examples, and verification checklists.
 
 | Version                                         | Key Changes |
 |-------------------------------------------------|-------------|
+| [v46.0.0](./upgrade-notes/v46-upgrade-notes.md) | Grails 8.1.1, exact-match `whitelistURIs`, GORM association sorts and env var precedence to review, `xhDbConnectionMonitor` tests new DB logins |
 | [v45.0.0](./upgrade-notes/v45-upgrade-notes.md) | MCP tooling moved to Hoist Docs (`@xh/hoist-docs`), requires hoist-react v91, `installHoistCoreTools` and the `hoist-core` MCP server removed |
 | [v44.0.0](./upgrade-notes/v44-upgrade-notes.md) | `jasypt` dependency removed, `HoistPasswordEncryptor` (BCrypt) replaces `BasicPasswordEncryptor` in app `User` classes, `grails-quartz` no longer supplied, Apache Directory `api-all` replaced by client-only artifacts |
 | [v43.0.0](./upgrade-notes/v43-upgrade-notes.md) | Grails 8, Spring Boot 4, Groovy 5, Jackson 3, Java 21 and Tomcat 11, Gradle 9 wrapper, `dataSource` and `constraints` fixes for Groovy 5 |
