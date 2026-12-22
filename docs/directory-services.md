@@ -421,6 +421,10 @@ moves from one provider to the other, existing directory group assignments will 
 The Admin Console flags them with per-group warnings. Re-enter the groups under the new
 provider's identifier form.
 
+Do this before you switch, because users lose the roles that they get from unresolved groups.
+A role can hold both identifier forms at once. An identifier that the active provider does not
+recognize does not affect other groups. Start with `HOIST_ADMIN`, so that admins keep access.
+
 ### Invalid `usernameAttribute`
 
 The attribute must be one of the fields whitelisted for username use

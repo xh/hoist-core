@@ -453,7 +453,8 @@ class EntraIdService extends BaseService implements DirectoryService {
     Map<String, ErrorOr<Map>> describeDirectoryGroups(Set<String> groups) {
         ensureEnabled()
         lookupGroups(groups, false).collectEntries { id, group ->
-            [id, group ? ErrorOr.of(group.formatForJSON()) : ErrorOr.error('Directory Group not found')]
+            if (group) return [id, ErrorOr.of(group.formatForJSON())]
+            [id, ErrorOr.error(isValidGroupId(id) ? 'Directory Group not found' : invalidGroupIdMessage(id))]
         } as Map<String, ErrorOr<Map>>
     }
 
@@ -543,6 +544,10 @@ class EntraIdService extends BaseService implements DirectoryService {
      * not exist or (in non-strict mode) when the lookup fails.
      */
     private ErrorOr<Set<String>> loadUsersForGroupInternal(String id, String userAttr, boolean stripDomain, boolean strictMode) {
+        // A bad ID stored on a role is a problem with that group only, so never throw for it. An
+        // exception in strict mode would block the refresh of all other groups.
+        if (!isValidGroupId(id)) return ErrorOr.error(invalidGroupIdMessage(id))
+
         try {
             List<EntraUser> members = lookupGroupMembersInternal(id, true)
             Set<String> usernames = members.collect { it.getUsername(userAttr, stripDomain) } as Set
@@ -782,9 +787,15 @@ class EntraIdService extends BaseService implements DirectoryService {
     }
 
     private void validateGroupId(String id) {
-        if (!id || !GUID_PATTERN.matcher(id).matches()) {
-            throw new RuntimeException("Invalid Entra ID group identifier '$id' - expected the group's object ID (GUID).")
-        }
+        if (!isValidGroupId(id)) throw new RuntimeException(invalidGroupIdMessage(id))
+    }
+
+    private static boolean isValidGroupId(String id) {
+        id && GUID_PATTERN.matcher(id).matches()
+    }
+
+    private static String invalidGroupIdMessage(String id) {
+        "Invalid Entra ID group identifier '$id' - expected the group's object ID (GUID)."
     }
 
     private boolean isNotFound(Exception e) {

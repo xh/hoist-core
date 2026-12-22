@@ -396,6 +396,27 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         graphRequests.empty
     }
 
+    def 'a group ID that is not a GUID does not block other groups, even in strict mode'() {
+        given: 'a role that still holds an LDAP DN'
+        def id = '00000000-0000-0000-0000-00000000000a'
+        def dn = 'CN=Ops,DC=corp'
+        useGraphServer(startGraphServer { String base, HttpExchange ex ->
+            ex.requestURI.path.endsWith('/microsoft.graph.user') ?
+                [value: [[id: 'u1', userPrincipalName: 'jdoe@example.com']]] :
+                [id: id, displayName: 'Ops']
+        })
+
+        when:
+        def users = service.loadUsersForDirectoryGroups([id, dn] as Set, true)
+        def groups = service.describeDirectoryGroups([id, dn] as Set)
+
+        then:
+        users[id].value == ['jdoe@example.com'] as Set
+        users[dn].error.contains('expected the group\'s object ID')
+        groups[id].value.displayName == 'Ops'
+        groups[dn].error == users[dn].error
+    }
+
     //------------------
     // Implementation
     //------------------
