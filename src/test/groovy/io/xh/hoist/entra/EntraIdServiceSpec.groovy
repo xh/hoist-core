@@ -346,23 +346,25 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         })
 
         when:
-        def users = service.searchUsers('jo"e', maxResults: 10, enabledOnly: enabledOnly)
+        def users = service.searchUsers('jo"e', maxResults: 10, enabledOnly: enabledOnly, filter: filter)
 
         then:
         users.first().formatForJSON().subMap('companyName', 'state', 'userType') == [companyName: 'Acme', state: 'NY', userType: 'Guest']
         with(graphRequests.first()) {
             path == '/users'
             params['$search'] == '"displayName:jo\\"e" OR "mail:jo\\"e" OR "userPrincipalName:jo\\"e"'
-            params['$filter'] == filter
+            params['$filter'] == expected
             params['$select'].split(',').toList().containsAll(['companyName', 'state', 'userType'])
             params['$top'] == '10'
             consistency == 'eventual'
         }
 
         where:
-        enabledOnly || filter
-        false       || null
-        true        || 'accountEnabled eq true'
+        enabledOnly | filter                          || expected
+        false       | null                            || null
+        true        | null                            || 'accountEnabled eq true'
+        false       | "state eq 'NY'"                 || "(state eq 'NY')"
+        true        | "state eq 'NY' or mail ne null" || "accountEnabled eq true and (state eq 'NY' or mail ne null)"
     }
 
     def 'user search pages only until it reaches the result cap'() {
@@ -374,6 +376,15 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         expect:
         service.searchUsers('jo', maxResults: 3).size() == 3
         graphRequests.size() == 2
+    }
+
+    def 'user search rejects a result cap below 1'() {
+        when:
+        service.searchUsers('jo', maxResults: 0)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('maxResults')
     }
 
     def 'user search returns nothing for blank input, without a query'() {

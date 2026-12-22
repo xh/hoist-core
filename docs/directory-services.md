@@ -371,9 +371,12 @@ application use. Consult the Groovydoc for signatures - highlights:
   reverse lookups from other identifiers (e.g. an on-prem SID or sAMAccountName). The
   `findUser` singular variant supports identity binding - it returns the one match or null,
   and throws rather than pick from an ambiguous multi-match.
-- `searchUsers(namePart, maxResults: 25, enabledOnly: false)` - partial-name search for people
-  pickers, over display name, mail and userPrincipalName. Display names match by word prefix.
-  The other two fields match from their start only. Results are not cached.
+- `searchUsers(namePart, maxResults: 25, enabledOnly: false, filter: null)` - partial-name search
+  for people pickers, over display name, mail and userPrincipalName. Display names match by word
+  prefix. The other two fields match from their start only. Results are not cached. Pass an OData
+  `$filter` expression as `filter` to narrow the search before the `maxResults` cap applies, such
+  as `userType eq 'Member' and mail ne null`. It runs as an advanced query. Escape any user input
+  in it.
 - `lookupGroup(id)`, `lookupGroups(ids)`, `lookupGroupMembers(id | ids)` - lookups by group
   object ID. Graph resolves nested memberships server-side.
 - `findGroupsByField(field, value)` - exact-match lookup on a field in `EntraGroup.queryKeys`.

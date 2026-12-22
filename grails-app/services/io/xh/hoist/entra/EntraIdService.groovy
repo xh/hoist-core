@@ -271,17 +271,25 @@ class EntraIdService extends BaseService implements DirectoryService {
      * (contains) matching. Results are not cached.
      *
      * @param namePart partial name or address. Returns no users if blank.
-     * @param maxResults max users to return. Graph decides which users to return if more match.
+     * @param maxResults max users to return, at least 1. Graph decides which users to return if
+     *      more match.
      * @param enabledOnly true to exclude users with a disabled account.
+     * @param filter OData `$filter` expression that users must also match, e.g.
+     *      `userType eq 'Member' and mail ne null`. Graph applies it before the `maxResults` cap.
+     *      Runs as an advanced query, so it can use operators that require one, such as `ne` and
+     *      `endsWith`. Passed to Graph as is - double any single quotes within string values, and
+     *      do not build it from unescaped user input.
      */
     @NamedVariant
     List<EntraUser> searchUsers(
         String namePart,
         @NamedParam int maxResults = 25,
-        @NamedParam boolean enabledOnly = false
+        @NamedParam boolean enabledOnly = false,
+        @NamedParam String filter = null
     ) {
-        withDebug(["Searching users", [namePart: namePart, maxResults: maxResults, enabledOnly: enabledOnly]]) {
+        withDebug(["Searching users", [namePart: namePart, maxResults: maxResults, enabledOnly: enabledOnly, filter: filter]]) {
             ensureEnabled()
+            if (maxResults < 1) throw new RuntimeException("Invalid maxResults '$maxResults' for searchUsers - must be at least 1")
             if (!namePart?.trim()) return [] as List<EntraUser>
 
             def params = [
@@ -290,7 +298,11 @@ class EntraIdService extends BaseService implements DirectoryService {
                 '$top'   : Math.min(maxResults, MAX_PAGE_SIZE).toString(),
                 '$count' : 'true'
             ]
-            if (enabledOnly) params['$filter'] = 'accountEnabled eq true'
+            // Parenthesized, so that an `or` in the caller's filter cannot bypass enabledOnly.
+            List<String> clauses = []
+            if (enabledOnly) clauses << 'accountEnabled eq true'
+            if (filter?.trim()) clauses << "($filter)".toString()
+            if (clauses) params['$filter'] = clauses.join(' and ')
             graphGetList('/users', params, ADVANCED_QUERY_HEADERS, maxResults).collect { EntraUser.create(it) }
         }
     }
