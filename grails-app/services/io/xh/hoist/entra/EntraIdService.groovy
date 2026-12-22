@@ -404,7 +404,7 @@ class EntraIdService extends BaseService implements DirectoryService {
 
         // Reload eagerly, as init() does at startup - keeps the stats above populated and
         // surfaces a bad credential now rather than on the next query.
-        if (enabled) warmAccessToken()
+        if (enabled) task { warmAccessToken() }
     }
 
     //------------------------

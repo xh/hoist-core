@@ -28,6 +28,7 @@ import io.xh.hoist.test.HoistUnitTest
 import org.slf4j.LoggerFactory
 import spock.lang.Specification
 import spock.lang.Timeout
+import spock.util.concurrent.PollingConditions
 
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ForkJoinPool
@@ -223,7 +224,9 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         service.clearCaches()
 
         then:
-        tokenRequests*.client_assertion == ['jwt']
+        new PollingConditions(timeout: 5).eventually {
+            assert tokenRequests*.client_assertion == ['jwt']
+        }
     }
 
     def 'requests tokens with a custom login URL and scope'() {
