@@ -290,8 +290,8 @@ returns a large result in pages and links each page to the next with a full URL.
 that link points to any origin other than that of `graphBaseUrl`. Without this check, later pages
 would bypass the gateway.
 
-The gateway must also pass through the `ConsistencyLevel` request header, which group searches,
-group member lookups and user searches require. It must pass through Graph status codes too.
+The gateway must also pass through the `ConsistencyLevel` request header, which group member
+lookups and all find and search methods require. It must pass through Graph status codes too.
 
 > [!CAUTION]
 > A gateway must return a 404 only when Graph does. `EntraIdService` reads any 404 as "group not
@@ -367,12 +367,20 @@ application use. Consult the Groovydoc for signatures - highlights:
 **`EntraIdService`**
 
 - `lookupUser(idOrUpn)` / `lookupUsers(idsOrUpns)` - accepts object IDs or userPrincipalNames.
-- `findUsers(field, value)` - exact-match lookup on any String-typed `EntraUser` field, for
+- `findUsers(field, value)` - exact-match lookup on a field in `EntraUser.queryKeys`, for
   reverse lookups from other identifiers (e.g. an on-prem SID or sAMAccountName). The
   `findUser` singular variant supports identity binding - it returns the one match or null,
   and throws rather than pick from an ambiguous multi-match.
+- `searchUsers(namePart, maxResults: 25, enabledOnly: false)` - partial-name search for people
+  pickers, over display name, mail and userPrincipalName. Display names match by word prefix.
+  The other two fields match from their start only. Results are not cached.
 - `lookupGroup(id)`, `lookupGroups(ids)`, `lookupGroupMembers(id | ids)` - lookups by group
   object ID. Graph resolves nested memberships server-side.
+- `findGroupsByField(field, value)` - exact-match lookup on a field in `EntraGroup.queryKeys`.
+  Use it to map an on-prem AD group to its Entra object ID, from its SID or sAMAccountName. The
+  `findGroupByField` singular variant returns the one match or null, and throws on a multi-match.
+  A sAMAccountName is unique only within its AD domain, so prefer the SID if the tenant syncs more
+  than one domain.
 - `findGroups(namePart)` - search groups by display name. Matching is tokenized - each word or
   separator-delimited segment of the name matches by prefix.
 - Results return as typed `EntraUser` / `EntraGroup` objects with a fixed set of Graph
