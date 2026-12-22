@@ -301,7 +301,7 @@ whose clients need these values pre-auth (e.g. for OAuth login) should relay the
 
 The service acquires a Graph access token at startup when enabled, so credential problems
 appear in the log immediately. A failure there does not block startup - queries retry token
-acquisition on demand. If no credential is configured yet, the service logs a notice and acquires
+acquisition on demand. If no credential is configured yet, the service logs a notice and gets
 its first token when the app registers a client assertion provider.
 
 ## Username Mapping
