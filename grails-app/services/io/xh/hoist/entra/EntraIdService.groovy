@@ -92,10 +92,6 @@ class EntraIdService extends BaseService implements DirectoryService {
         'xhEntraClientPfx', 'xhEntraClientPfxPassword'
     ]
 
-    /** @deprecated use the `xhEntraIdConfig.graphBaseUrl` config, which this service now reads. */
-    @Deprecated
-    static final String GRAPH_BASE_URL = 'https://graph.microsoft.com/v1.0'
-
     private static final Pattern GUID_PATTERN =
         Pattern.compile(/(?i)^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/)
     private static final int MAX_RETRIES = 2
