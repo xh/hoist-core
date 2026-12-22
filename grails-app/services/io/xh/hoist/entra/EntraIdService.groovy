@@ -12,6 +12,8 @@ import com.microsoft.aad.msal4j.IClientCredential
 import com.microsoft.aad.msal4j.IConfidentialClientApplication
 import grails.async.Promise
 import groovy.transform.CompileStatic
+import groovy.transform.NamedParam
+import groovy.transform.NamedVariant
 import io.xh.hoist.BaseService
 import io.xh.hoist.cache.Cache
 import io.xh.hoist.config.ConfigService
@@ -94,6 +96,8 @@ class EntraIdService extends BaseService implements DirectoryService {
 
     private static final Pattern GUID_PATTERN =
         Pattern.compile(/(?i)^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/)
+    private static final Map<String, String> ADVANCED_QUERY_HEADERS = ['ConsistencyLevel': 'eventual']
+    private static final int MAX_PAGE_SIZE = 999
     private static final int MAX_RETRIES = 2
     private static final long RETRY_DELAY_MS = 2000
 
@@ -215,9 +219,9 @@ class EntraIdService extends BaseService implements DirectoryService {
      * lookups from identifiers other than the object ID / UPN - e.g. from a sAMAccountName or
      * SID (`onPremisesSamAccountName` / `onPremisesSecurityIdentifier`).
      *
-     * @param field Graph user field to match - must be one of `EntraUser.queryKeys`. Boolean
-     *      fields (e.g. `accountEnabled`) are not supported - this identifier-lookup API does
-     *      not support tenant-wide sweeps on a flag.
+     * @param field Graph user field to match - must be one of `EntraUser.queryKeys`. Flags and
+     *      broad categories (e.g. `accountEnabled`, `userType`) are not supported - this
+     *      identifier-lookup API does not support tenant-wide sweeps.
      * @param value value to match exactly (OData `eq`).
      */
     List<EntraUser> findUsers(String field, String value) {
@@ -230,20 +234,7 @@ class EntraIdService extends BaseService implements DirectoryService {
             def cached = queryCache.get(key)
             if (cached != null) return cached as List<EntraUser>
 
-            // Filters on onPremises* fields are "advanced queries" - as with $search in
-            // findGroups, they require the ConsistencyLevel header and $count param.
-            // OData string literals escape embedded single quotes by doubling them.
-            String escaped = value.replace("'", "''")
-            List<Map> raw = graphGetList(
-                '/users',
-                [
-                    '$select': EntraUser.keys.join(','),
-                    '$filter': "$field eq '$escaped'".toString(),
-                    '$count' : 'true'
-                ],
-                ['ConsistencyLevel': 'eventual']
-            )
-            def ret = raw.collect { EntraUser.create(it) }
+            def ret = graphFindExact('/users', EntraUser.keys, field, value).collect { EntraUser.create(it) }
             queryCache.put(key, ret)
             // Also seed the per-user entries, so a reverse lookup warms the forward cache.
             ret.each { cacheUser(it) }
@@ -269,6 +260,51 @@ class EntraIdService extends BaseService implements DirectoryService {
             throw new RuntimeException("Found ${matches.size()} users with $field = '$value' - refusing to resolve an ambiguous identity.")
         }
         matches ? matches.first() : null
+    }
+
+    /**
+     * Search for users by partial name, e.g. for a people picker. Returns users with a display
+     * name, mail or userPrincipalName that matches the given term.
+     *
+     * <p>Display names match by word prefix, so 'smi' and 'john smi' both match 'John Smith'.
+     * Mail and userPrincipalName match from their start only. Graph does not support mid-word
+     * (contains) matching. Results are not cached.
+     *
+     * @param namePart partial name or address. Returns no users if blank.
+     * @param maxResults max users to return, at least 1. Graph decides which users to return if
+     *      more match.
+     * @param enabledOnly true to exclude users with a disabled account.
+     * @param filter OData `$filter` expression that users must also match, e.g.
+     *      `userType eq 'Member' and mail ne null`. Graph applies it before the `maxResults` cap.
+     *      Runs as an advanced query, so it can use operators that require one, such as `ne` and
+     *      `endsWith`. Passed to Graph as is - double any single quotes within string values, and
+     *      do not build it from unescaped user input.
+     */
+    @NamedVariant
+    List<EntraUser> searchUsers(
+        String namePart,
+        @NamedParam int maxResults = 25,
+        @NamedParam boolean enabledOnly = false,
+        @NamedParam String filter = null
+    ) {
+        withDebug(["Searching users", [namePart: namePart, maxResults: maxResults, enabledOnly: enabledOnly, filter: filter]]) {
+            ensureEnabled()
+            if (maxResults < 1) throw new RuntimeException("Invalid maxResults '$maxResults' for searchUsers - must be at least 1")
+            if (!namePart?.trim()) return [] as List<EntraUser>
+
+            def params = [
+                '$select': EntraUser.keys.join(','),
+                '$search': searchClause(['displayName', 'mail', 'userPrincipalName'], namePart),
+                '$top'   : Math.min(maxResults, MAX_PAGE_SIZE).toString(),
+                '$count' : 'true'
+            ]
+            // Parenthesized, so that an `or` in the caller's filter cannot bypass enabledOnly.
+            List<String> clauses = []
+            if (enabledOnly) clauses << 'accountEnabled eq true'
+            if (filter?.trim()) clauses << "($filter)".toString()
+            if (clauses) params['$filter'] = clauses.join(' and ')
+            graphGetList('/users', params, ADVANCED_QUERY_HEADERS, maxResults).collect { EntraUser.create(it) }
+        }
     }
 
     //------------------------
@@ -331,19 +367,63 @@ class EntraIdService extends BaseService implements DirectoryService {
             ensureEnabled()
             // $search is an "advanced query" - requires the ConsistencyLevel header, and reads
             // an eventually-consistent index, so a just-created group may lag briefly.
-            // Embedded double quotes and backslashes escape with a backslash.
-            String escaped = namePart.replace('\\', '\\\\').replace('"', '\\"')
             List<Map> raw = graphGetList(
                 '/groups',
                 [
                     '$select': EntraGroup.keys.join(','),
-                    '$search': "\"displayName:$escaped\"".toString(),
+                    '$search': searchClause(['displayName'], namePart),
                     '$count' : 'true'
                 ],
-                ['ConsistencyLevel': 'eventual']
+                ADVANCED_QUERY_HEADERS
             )
             raw.collect { EntraGroup.create(it) }
         }
+    }
+
+    /**
+     * Find groups with the given field exactly equal to the given value. Use to map an on-prem AD
+     * group to its Entra object ID, from its SID or sAMAccountName. To search by partial name, use
+     * {@link #findGroups}.
+     *
+     * <p>A sAMAccountName is unique only within its AD domain. If the tenant syncs more than one
+     * domain, prefer the SID, or check `onPremisesNetBiosName` on the returned groups.
+     *
+     * @param field Graph group field to match - must be one of `EntraGroup.queryKeys`.
+     * @param value value to match exactly (OData `eq`).
+     */
+    List<EntraGroup> findGroupsByField(String field, String value) {
+        withDebug(["Finding groups", [field: field, value: value]]) {
+            ensureEnabled()
+            if (!(field in EntraGroup.queryKeys)) {
+                throw new RuntimeException("Invalid EntraGroup field '$field' for findGroupsByField - must be one of ${EntraGroup.queryKeys}")
+            }
+            String key = "groupsBy|$field|$value"
+            def cached = queryCache.get(key)
+            if (cached != null) return cached as List<EntraGroup>
+
+            def ret = graphFindExact('/groups', EntraGroup.keys, field, value).collect { EntraGroup.create(it) }
+            queryCache.put(key, ret)
+            // Also seed the per-group entries, as findUsers does for users.
+            ret.each { queryCache.put("group|${it.id}".toString(), it) }
+            return ret
+        }
+    }
+
+    /**
+     * Find the single group with the given field exactly equal to the given value.
+     *
+     * <p>Returns null when no group matches. Throws when multiple groups match, rather than
+     * silently pick one - see {@link #findUser}.
+     *
+     * @param field Graph group field to match - see {@link #findGroupsByField}.
+     * @param value value to match exactly (OData `eq`).
+     */
+    EntraGroup findGroupByField(String field, String value) {
+        List<EntraGroup> matches = findGroupsByField(field, value)
+        if (matches.size() > 1) {
+            throw new RuntimeException("Found ${matches.size()} groups with $field = '$value' - refusing to resolve an ambiguous group.")
+        }
+        matches ? matches.first() : null
     }
 
     //------------------------
@@ -373,7 +453,8 @@ class EntraIdService extends BaseService implements DirectoryService {
     Map<String, ErrorOr<Map>> describeDirectoryGroups(Set<String> groups) {
         ensureEnabled()
         lookupGroups(groups, false).collectEntries { id, group ->
-            [id, group ? ErrorOr.of(group.formatForJSON()) : ErrorOr.error('Directory Group not found')]
+            if (group) return [id, ErrorOr.of(group.formatForJSON())]
+            [id, ErrorOr.error(isValidGroupId(id) ? 'Directory Group not found' : invalidGroupIdMessage(id))]
         } as Map<String, ErrorOr<Map>>
     }
 
@@ -444,8 +525,8 @@ class EntraIdService extends BaseService implements DirectoryService {
             // an eventually-consistent index - very recent membership changes may lag briefly.
             def raw = graphGetList(
                 "/groups/$id/transitiveMembers/microsoft.graph.user",
-                ['$select': EntraUser.keys.join(','), '$top': '999', '$count': 'true'],
-                ['ConsistencyLevel': 'eventual']
+                ['$select': EntraUser.keys.join(','), '$top': MAX_PAGE_SIZE.toString(), '$count': 'true'],
+                ADVANCED_QUERY_HEADERS
             )
             def ret = raw.collect { EntraUser.create(it) }
             queryCache.put(key, ret)
@@ -463,6 +544,10 @@ class EntraIdService extends BaseService implements DirectoryService {
      * not exist or (in non-strict mode) when the lookup fails.
      */
     private ErrorOr<Set<String>> loadUsersForGroupInternal(String id, String userAttr, boolean stripDomain, boolean strictMode) {
+        // A bad ID stored on a role is a problem with that group only, so never throw for it. An
+        // exception in strict mode would block the refresh of all other groups.
+        if (!isValidGroupId(id)) return ErrorOr.error(invalidGroupIdMessage(id))
+
         try {
             List<EntraUser> members = lookupGroupMembersInternal(id, true)
             Set<String> usernames = members.collect { it.getUsername(userAttr, stripDomain) } as Set
@@ -489,11 +574,40 @@ class EntraIdService extends BaseService implements DirectoryService {
         }
     }
 
-    /** GET a Graph collection, following `@odata.nextLink` paging until exhausted. */
-    private List<Map> graphGetList(String path, Map<String, String> params, Map<String, String> headers = [:]) {
+    /** GET all Graph objects with a field exactly equal to the given value. */
+    private List<Map> graphFindExact(String path, List<String> keys, String field, String value) {
+        // Filters on some fields, e.g. onPremisesSamAccountName, are "advanced queries" - as with
+        // $search, they require the ConsistencyLevel header and $count param.
+        // OData string literals escape embedded single quotes by doubling them.
+        String escaped = value.replace("'", "''")
+        graphGetList(
+            path,
+            [
+                '$select': keys.join(','),
+                '$filter': "$field eq '$escaped'".toString(),
+                '$count' : 'true'
+            ],
+            ADVANCED_QUERY_HEADERS
+        )
+    }
+
+    /** Graph `$search` expression that matches the term in any of the given fields. */
+    private static String searchClause(List<String> fields, String term) {
+        // Embedded double quotes and backslashes escape with a backslash.
+        String escaped = term.replace('\\', '\\\\').replace('"', '\\"')
+        fields.collect { "\"$it:$escaped\"" }.join(' OR ')
+    }
+
+    /** GET a Graph collection, following `@odata.nextLink` paging until exhausted or at the limit. */
+    private List<Map> graphGetList(
+        String path,
+        Map<String, String> params,
+        Map<String, String> headers = [:],
+        int limit = Integer.MAX_VALUE
+    ) {
         List<Map> ret = []
         String url = buildUrl(path, params)
-        while (url) {
+        while (url && ret.size() < limit) {
             Map page = executeGraphGet(url, headers)
             def value = page.value
             if (value instanceof List) ret.addAll(value as List<Map>)
@@ -502,7 +616,8 @@ class EntraIdService extends BaseService implements DirectoryService {
                 throw new RuntimeException("Refused a Graph paging link to '${URI.create(url).host}' - it does not match the scheme, host and port of xhEntraIdConfig.graphBaseUrl. A gateway in front of Graph must rewrite '@odata.nextLink' URLs.")
             }
         }
-        return ret
+        // Guarded, as take() allocates for the full limit up front.
+        return ret.size() > limit ? ret.take(limit) : ret
     }
 
     /** True if both URLs are absolute, with the same scheme, host, and (explicit or default) port. */
@@ -672,9 +787,15 @@ class EntraIdService extends BaseService implements DirectoryService {
     }
 
     private void validateGroupId(String id) {
-        if (!id || !GUID_PATTERN.matcher(id).matches()) {
-            throw new RuntimeException("Invalid Entra ID group identifier '$id' - expected the group's object ID (GUID).")
-        }
+        if (!isValidGroupId(id)) throw new RuntimeException(invalidGroupIdMessage(id))
+    }
+
+    private static boolean isValidGroupId(String id) {
+        id && GUID_PATTERN.matcher(id).matches()
+    }
+
+    private static String invalidGroupIdMessage(String id) {
+        "Invalid Entra ID group identifier '$id' - expected the group's object ID (GUID)."
     }
 
     private boolean isNotFound(Exception e) {

@@ -290,8 +290,8 @@ returns a large result in pages and links each page to the next with a full URL.
 that link points to any origin other than that of `graphBaseUrl`. Without this check, later pages
 would bypass the gateway.
 
-The gateway must also pass through the `ConsistencyLevel` request header, which group searches,
-group member lookups and user searches require. It must pass through Graph status codes too.
+The gateway must also pass through the `ConsistencyLevel` request header, which group member
+lookups and all find and search methods require. It must pass through Graph status codes too.
 
 > [!CAUTION]
 > A gateway must return a 404 only when Graph does. `EntraIdService` reads any 404 as "group not
@@ -367,12 +367,23 @@ application use. Consult the Groovydoc for signatures - highlights:
 **`EntraIdService`**
 
 - `lookupUser(idOrUpn)` / `lookupUsers(idsOrUpns)` - accepts object IDs or userPrincipalNames.
-- `findUsers(field, value)` - exact-match lookup on any String-typed `EntraUser` field, for
+- `findUsers(field, value)` - exact-match lookup on a field in `EntraUser.queryKeys`, for
   reverse lookups from other identifiers (e.g. an on-prem SID or sAMAccountName). The
   `findUser` singular variant supports identity binding - it returns the one match or null,
   and throws rather than pick from an ambiguous multi-match.
+- `searchUsers(namePart, maxResults: 25, enabledOnly: false, filter: null)` - partial-name search
+  for people pickers, over display name, mail and userPrincipalName. Display names match by word
+  prefix. The other two fields match from their start only. Results are not cached. Pass an OData
+  `$filter` expression as `filter` to narrow the search before the `maxResults` cap applies, such
+  as `userType eq 'Member' and mail ne null`. It runs as an advanced query. Escape any user input
+  in it.
 - `lookupGroup(id)`, `lookupGroups(ids)`, `lookupGroupMembers(id | ids)` - lookups by group
   object ID. Graph resolves nested memberships server-side.
+- `findGroupsByField(field, value)` - exact-match lookup on a field in `EntraGroup.queryKeys`.
+  Use it to map an on-prem AD group to its Entra object ID, from its SID or sAMAccountName. The
+  `findGroupByField` singular variant returns the one match or null, and throws on a multi-match.
+  A sAMAccountName is unique only within its AD domain, so prefer the SID if the tenant syncs more
+  than one domain.
 - `findGroups(namePart)` - search groups by display name. Matching is tokenized - each word or
   separator-delimited segment of the name matches by prefix.
 - Results return as typed `EntraUser` / `EntraGroup` objects with a fixed set of Graph
@@ -409,6 +420,10 @@ Roles store provider-specific group identifiers (LDAP DNs or Entra ID GUIDs). Wh
 moves from one provider to the other, existing directory group assignments will not resolve.
 The Admin Console flags them with per-group warnings. Re-enter the groups under the new
 provider's identifier form.
+
+Do this before you switch, because users lose the roles that they get from unresolved groups.
+A role can hold both identifier forms at once. An identifier that the active provider does not
+recognize does not affect other groups. Start with `HOIST_ADMIN`, so that admins keep access.
 
 ### Invalid `usernameAttribute`
 

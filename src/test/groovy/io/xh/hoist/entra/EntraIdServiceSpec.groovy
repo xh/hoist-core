@@ -60,10 +60,7 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
             ret.addHeaders(['Content-Type': ['application/json']])
             if (request.httpMethod() == HttpMethod.POST) {
                 tokenUrls << request.url().toString()
-                tokenRequests << request.body().split('&').collectEntries {
-                    def (k, v) = it.split('=', 2)
-                    [URLDecoder.decode(k, 'UTF-8'), URLDecoder.decode(v, 'UTF-8')]
-                }
+                tokenRequests << parseParams(request.body())
                 ret.body('{"token_type":"Bearer","expires_in":3600,"access_token":"at"}')
             } else {
                 ret.body('{"tenant_discovery_endpoint":"https://login.microsoftonline.com/t/v2.0/.well-known/openid-configuration","metadata":[]}')
@@ -291,6 +288,138 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         '/v1.0/groups'                          || false
     }
 
+    def 'maps an on-prem group to its Entra object, and caches it for later lookups'() {
+        given:
+        def id = '00000000-0000-0000-0000-00000000000a'
+        useGraphServer(startGraphServer { String base, HttpExchange ex ->
+            [value: [[id: id, onPremisesSamAccountName: "Ops'Team", onPremisesNetBiosName: 'CORP', onPremisesSyncEnabled: true]]]
+        })
+
+        when:
+        def group = service.findGroupByField('onPremisesSamAccountName', "Ops'Team")
+
+        then:
+        group.id == id
+        group.formatForJSON().subMap('onPremisesNetBiosName', 'onPremisesSyncEnabled') == [onPremisesNetBiosName: 'CORP', onPremisesSyncEnabled: true]
+        with(graphRequests.first()) {
+            path == '/groups'
+            params['$filter'] == "onPremisesSamAccountName eq 'Ops''Team'"
+            params['$select'].split(',').contains('onPremisesNetBiosName')
+            params['$count'] == 'true'
+            consistency == 'eventual'
+        }
+
+        when:
+        service.findGroupsByField('onPremisesSamAccountName', "Ops'Team")
+        service.lookupGroup(id)
+
+        then:
+        graphRequests.size() == 1
+    }
+
+    def 'findGroupByField returns null for no match and refuses an ambiguous one'() {
+        given:
+        def matches = []
+        useGraphServer(startGraphServer { String base, HttpExchange ex -> [value: matches] })
+
+        expect:
+        service.findGroupByField('onPremisesSamAccountName', 'none') == null
+
+        when: 'two synced domains use the same account name'
+        matches = [[id: 'g1'], [id: 'g2']]
+        service.findGroupByField('onPremisesSamAccountName', 'admins')
+
+        then:
+        thrown(RuntimeException)
+    }
+
+    def 'findGroupsByField rejects a field that Graph cannot filter on'() {
+        when:
+        service.findGroupsByField('onPremisesNetBiosName', 'CORP')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('Invalid EntraGroup field')
+    }
+
+    def 'searches users by partial name, mail or UPN, with escaped input'() {
+        given:
+        useGraphServer(startGraphServer { String base, HttpExchange ex ->
+            [value: [[id: 'u1', companyName: 'Acme', state: 'NY', userType: 'Guest']]]
+        })
+
+        when:
+        def users = service.searchUsers('jo"e', maxResults: 10, enabledOnly: enabledOnly, filter: filter)
+
+        then:
+        users.first().formatForJSON().subMap('companyName', 'state', 'userType') == [companyName: 'Acme', state: 'NY', userType: 'Guest']
+        with(graphRequests.first()) {
+            path == '/users'
+            params['$search'] == '"displayName:jo\\"e" OR "mail:jo\\"e" OR "userPrincipalName:jo\\"e"'
+            params['$filter'] == expected
+            params['$select'].split(',').toList().containsAll(['companyName', 'state', 'userType'])
+            params['$top'] == '10'
+            consistency == 'eventual'
+        }
+
+        where:
+        enabledOnly | filter                          || expected
+        false       | null                            || null
+        true        | null                            || 'accountEnabled eq true'
+        false       | "state eq 'NY'"                 || "(state eq 'NY')"
+        true        | "state eq 'NY' or mail ne null" || "accountEnabled eq true and (state eq 'NY' or mail ne null)"
+    }
+
+    def 'user search pages only until it reaches the result cap'() {
+        given: 'a server that always has another page'
+        useGraphServer(startGraphServer { String base, HttpExchange ex ->
+            [value: [[id: 'a'], [id: 'b']], '@odata.nextLink': "$base/users?page=next".toString()]
+        })
+
+        expect:
+        service.searchUsers('jo', maxResults: 3).size() == 3
+        graphRequests.size() == 2
+    }
+
+    def 'user search rejects a result cap below 1'() {
+        when:
+        service.searchUsers('jo', maxResults: 0)
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('maxResults')
+    }
+
+    def 'user search returns nothing for blank input, without a query'() {
+        given:
+        useGraphServer(startGraphServer { String base, HttpExchange ex -> [value: [[id: 'a']]] })
+
+        expect:
+        service.searchUsers(' ') == []
+        graphRequests.empty
+    }
+
+    def 'a group ID that is not a GUID does not block other groups, even in strict mode'() {
+        given: 'a role that still holds an LDAP DN'
+        def id = '00000000-0000-0000-0000-00000000000a'
+        def dn = 'CN=Ops,DC=corp'
+        useGraphServer(startGraphServer { String base, HttpExchange ex ->
+            ex.requestURI.path.endsWith('/microsoft.graph.user') ?
+                [value: [[id: 'u1', userPrincipalName: 'jdoe@example.com']]] :
+                [id: id, displayName: 'Ops']
+        })
+
+        when:
+        def users = service.loadUsersForDirectoryGroups([id, dn] as Set, true)
+        def groups = service.describeDirectoryGroups([id, dn] as Set)
+
+        then:
+        users[id].value == ['jdoe@example.com'] as Set
+        users[dn].error.contains('expected the group\'s object ID')
+        groups[id].value.displayName == 'Ops'
+        groups[dn].error == users[dn].error
+    }
+
     //------------------
     // Implementation
     //------------------
@@ -299,7 +428,12 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         graphServer = HttpServer.create(new InetSocketAddress('localhost', 0), 0)
         String origin = "http://localhost:${graphServer.address.port}"
         graphServer.createContext('/') { HttpExchange ex ->
-            graphRequests << [path: ex.requestURI.path, auth: ex.requestHeaders.getFirst('Authorization')]
+            graphRequests << [
+                path: ex.requestURI.path,
+                params: parseParams(ex.requestURI.rawQuery),
+                auth: ex.requestHeaders.getFirst('Authorization'),
+                consistency: ex.requestHeaders.getFirst('ConsistencyLevel')
+            ]
             byte[] body = JsonOutput.toJson(handler(origin, ex)).getBytes('UTF-8')
             ex.responseHeaders.set('Content-Type', 'application/json')
             ex.sendResponseHeaders(200, body.length)
@@ -313,6 +447,14 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         defineService(TraceContextService) // used by JSONClient
         testConfigService.set('xhEntraIdConfig', [enabled: true, graphBaseUrl: graphBaseUrl])
         service.setClientAssertionProvider { 'jwt' }
+    }
+
+    /** Decode a form body or query string. */
+    private static Map<String, String> parseParams(String encoded) {
+        encoded.split('&').collectEntries {
+            def (k, v) = it.split('=', 2)
+            [URLDecoder.decode(k, 'UTF-8'), URLDecoder.decode(v, 'UTF-8')]
+        }
     }
 
     private List<Map<String, String>> getTokenRequests() {
