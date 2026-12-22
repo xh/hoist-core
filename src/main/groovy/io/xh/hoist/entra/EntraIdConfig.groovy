@@ -16,7 +16,8 @@ import io.xh.hoist.config.TypedConfigMap
  * access tokens are held separately, in the standalone `xhEntraTenantId`, `xhEntraClientId`,
  * `xhEntraClientPfx`/`xhEntraClientPfxPassword`, and `xhEntraClientSecret` configs. Those
  * identify the tenant and app registration for the application as a whole and can be
- * referenced by other subsystems (e.g. client-side OAuth).
+ * referenced by other subsystems (e.g. client-side OAuth). An app can instead supply its
+ * credential in code, via {@link EntraIdService#setClientAssertionProvider}.
  */
 class EntraIdConfig extends TypedConfigMap {
 

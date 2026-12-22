@@ -148,7 +148,8 @@ These soft-configs supply the connection:
 - **`xhEntraTenantId`** (string) - tenant ID (GUID) of the Entra ID tenant.
 - **`xhEntraClientId`** (string) - client ID (GUID) of the app registration.
 
-Plus one of two credentials for the app registration:
+Plus one of three credentials for the app registration. A client assertion provider takes
+precedence over a certificate, and a certificate takes precedence over a client secret:
 
 - **`xhEntraClientPfx`** (pwd) + **`xhEntraClientPfxPassword`** (pwd) - a base64-encoded
   PKCS#12 (`.pfx`/`.p12`) bundle holding the certificate uploaded to the app registration,
@@ -160,6 +161,10 @@ Plus one of two credentials for the app registration:
   and Entra verifies the signature against the uploaded certificate.
 - **`xhEntraClientSecret`** (pwd) - a client secret. Simpler to provision, but a shared
   password sent with every token request. Not used when a certificate is configured.
+- **A client assertion** - a JWT from an external identity provider that the app registration
+  trusts, such as SPIFFE/SPIRE. The app supplies it in code, not in config. No secret or
+  certificate is stored. See
+  [Client assertions](#client-assertions-workload-identity-federation).
 
 #### Bundle requirements
 
@@ -215,6 +220,58 @@ the service's Admin Console stats against the registration's certificate list - 
 certificate's SHA-1 hash, so a match confirms the deployed bundle and the uploaded certificate
 are the same one.
 
+#### Client assertions (workload identity federation)
+
+Some deployments give each workload an identity from an external provider and do not issue client
+secrets or certificates. `EntraIdService` supports this through Microsoft's
+[workload identity federation](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation):
+
+1. Hoist asks MSAL for a Graph access token.
+2. If MSAL has no valid cached token, it calls the app's provider for a JWT.
+3. MSAL posts the JWT to the Entra token endpoint as the `client_assertion`.
+4. Entra validates the JWT against the app registration's federated credential, and returns an
+   ordinary Graph access token.
+
+The external JWT never goes to Microsoft Graph.
+
+Call `EntraIdService.setClientAssertionProvider()` to supply the JWT. Do this in `BootStrap`,
+before the app's other services initialize:
+
+```groovy
+if (workloadTokenService.enabled) {
+    workloadTokenService.initialize()
+    entraIdService.setClientAssertionProvider {
+        workloadTokenService.getToken('api://AzureADTokenExchange')
+    }
+}
+parallelInit(services)
+```
+
+- **Order matters.** `DefaultRoleService` resolves directory groups in its `init()`. If the provider
+  is not registered by then, roles based on directory groups can be missing until the next role
+  refresh.
+- **Initialize a plugin's token service by name.** Hoist initializes only its own services, and the
+  usual `BootStrap` filter selects only services in the app's own package.
+- **Register the provider only where its token source exists.** Other environments, such as local
+  development, can then use a certificate or client secret.
+
+The provider must return a non-expired JWT on every call. MSAL calls it on its own worker thread,
+so it must be thread-safe and must not depend on the current user or request.
+
+Entra must also trust the token. These requirements are outside Hoist:
+
+- The issuer signs tokens with **RS256**, the only algorithm that Microsoft
+  [documents as supported](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-considerations).
+  SPIRE uses ES256 by default - see Microsoft's
+  [SPIRE tutorial](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-spiffe-spire).
+- Entra can reach the issuer's OIDC discovery and key endpoints.
+- The app registration has a **federated credential** that matches the token's `iss`, `sub` and
+  `aud` claims exactly. The recommended audience is `api://AzureADTokenExchange`.
+
+The Graph application permissions listed above are still required.
+
+#### Shared IDs and startup
+
 The tenant ID and client ID are standalone configs. Other server-side subsystems can share
 them, and deployments can override them per environment via instance configs / environment
 variables (e.g. `APP_MYAPP_XH_ENTRA_TENANT_ID`). See
@@ -225,7 +282,8 @@ whose clients need these values pre-auth (e.g. for OAuth login) should relay the
 
 The service acquires a Graph access token at startup when enabled, so credential problems
 appear in the log immediately. A failure there does not block startup - queries retry token
-acquisition on demand.
+acquisition on demand. If no credential is configured yet, the service logs a notice and acquires
+its first token when the app registers a client assertion provider.
 
 ## Username Mapping
 
@@ -355,6 +413,23 @@ places, and the second is the confusing one:
   supports this key: sun.security.ec.ECPrivateKeyImpl`. This is an EC/ECDSA key. It loads
   cleanly and only fails when MSAL tries to sign the RS256 assertion, so the error points at the
   JCA provider rather than at the real problem. Re-issue the certificate with an RSA key.
+
+### Rejected client assertion (Entra ID)
+
+Entra rejects an assertion that does not match the app registration's federated credential. The
+error appears in the log when the app registers its provider. To find the mismatch, decode the
+token locally:
+
+```bash
+printf '%s' "$TOKEN" | jq -R 'split(".")[0:2] | map(gsub("-";"+") | gsub("_";"/") | @base64d | fromjson)'
+```
+
+Confirm that `alg` is `RS256`, then compare `iss`, `sub` and `aud` with the federated credential.
+The match is exact and case-sensitive. A new federated credential also takes time to propagate, so
+a request made soon after its creation can fail.
+
+> [!CAUTION]
+> The token is a live credential. Do not paste it into a website to decode it.
 
 ### Per-request directory lookups on the auth path
 
