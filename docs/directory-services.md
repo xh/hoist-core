@@ -258,7 +258,7 @@ parallelInit(services)
 - **Register the provider only where its token source exists.** Other environments, such as local
   development, can then use a certificate or client secret.
 
-The provider must return a non-expired JWT on every call. MSAL calls it on a shared background
+The provider must return a non-expired JWT on every call. MSAL calls it on a background
 thread, so it must be thread-safe, return promptly, and not depend on the current user or request.
 Hoist waits up to 20 seconds for each access token, including the call to the provider.
 
@@ -288,8 +288,15 @@ The default URLs suit the global Microsoft cloud. Change them in `xhEntraIdConfi
 A gateway must rewrite the `@odata.nextLink` URLs in Graph responses to point to itself. Graph
 returns a large result in pages and links each page to the next with a full URL. A query fails if
 that link points to any origin other than that of `graphBaseUrl`. Without this check, later pages
-would bypass the gateway. The gateway must also pass through Graph status codes and the
-`ConsistencyLevel` request header, which group searches require.
+would bypass the gateway.
+
+The gateway must also pass through the `ConsistencyLevel` request header, which group searches,
+group member lookups and user searches require. It must pass through Graph status codes too.
+
+> [!CAUTION]
+> A gateway must return a 404 only when Graph does. `EntraIdService` reads any 404 as "group not
+> found", so a gateway that returns a 404 for a routing problem removes the roles that users get
+> from directory groups. For its own failures, the gateway must return a different error status.
 
 #### Shared IDs and startup
 
@@ -447,8 +454,8 @@ printf '%s' "$TOKEN" | jq -R 'split(".")[0:2] | map(gsub("-";"+") | gsub("_";"/"
 
 Confirm that `alg` is `RS256`, then compare `iss`, `sub` and `aud` with the federated credential.
 The match is exact and case-sensitive. If the token looks correct, confirm that the issuer's key
-endpoint publishes `"use": "sig"`, which the token does not show. A new federated credential also takes time to propagate, so
-a request made soon after its creation can fail.
+endpoint publishes `"use": "sig"`, which the token does not show. A new federated credential also
+takes time to propagate, so a request made soon after its creation can fail.
 
 > [!CAUTION]
 > The token is a live credential. Do not paste it into a website to decode it.

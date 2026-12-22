@@ -16,7 +16,6 @@ import com.microsoft.aad.msal4j.HttpMethod
 import com.microsoft.aad.msal4j.HttpRequest
 import com.microsoft.aad.msal4j.HttpResponse
 import com.microsoft.aad.msal4j.IClientCredential
-import com.microsoft.aad.msal4j.IConfidentialClientApplication
 import com.microsoft.aad.msal4j.IHttpClient
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -31,6 +30,7 @@ import spock.lang.Specification
 import spock.lang.Timeout
 
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ForkJoinPool
 
 /**
  * Tests how {@link EntraIdService} selects a credential and requests Graph access tokens. MSAL runs
@@ -43,12 +43,8 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         final StubHttpClient httpClient = new StubHttpClient()
         long tokenTimeoutMs = 5000
 
-        protected IConfidentialClientApplication createMsalClient(String authority, String clientId, IClientCredential credential) {
-            ConfidentialClientApplication
-                .builder(clientId, credential)
-                .authority(authority)
-                .httpClient(httpClient)
-                .build()
+        protected ConfidentialClientApplication.Builder createMsalClientBuilder(String authority, String clientId, IClientCredential credential) {
+            super.createMsalClientBuilder(authority, clientId, credential).httpClient(httpClient)
         }
     }
 
@@ -195,17 +191,44 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         latch.countDown()
     }
 
-    def 'limits how long MSAL waits for the login service'() {
+    def 'limits how long MSAL waits for the login service when timeoutMs is #timeoutMs'() {
         given:
-        testConfigService.set('xhEntraIdConfig', [enabled: true, timeoutMs: 1234])
-        def unstubbed = defineService(EntraIdService)
+        testConfigService.set('xhEntraIdConfig', [enabled: true, timeoutMs: timeoutMs])
 
         when:
-        def client = unstubbed.createMsalClient('https://login.microsoftonline.com/t', 'id', ClientCredentialFactory.createFromSecret('s'))
+        def client = service
+            .createMsalClientBuilder('https://login.microsoftonline.com/t', 'id', ClientCredentialFactory.createFromSecret('s'))
+            .build()
+
+        then: 'zero means no limit, as it does for Graph requests'
+        client.connectTimeoutForDefaultHttpClient() == expected
+        client.readTimeoutForDefaultHttpClient() == expected
+
+        where:
+        timeoutMs || expected
+        1234      || 1234
+        0         || 0
+        -1        || 0
+        null      || 0
+    }
+
+    @Timeout(30)
+    def 'providers that hang do not block a replacement'() {
+        given: 'more hung calls than the JVM common pool has threads'
+        def latch = new CountDownLatch(1)
+        service.tokenTimeoutMs = 20
+        service.setClientAssertionProvider { latch.await(); 'stuck' }
+        (ForkJoinPool.commonPoolParallelism + 2).times { service.warmAccessToken() }
+
+        when:
+        service.tokenTimeoutMs = 5000
+        service.setClientAssertionProvider { 'jwt' }
 
         then:
-        client.connectTimeoutForDefaultHttpClient() == 1234
-        client.readTimeoutForDefaultHttpClient() == 1234
+        tokenRequests*.client_assertion == ['jwt']
+
+        cleanup:
+        latch.countDown()
     }
 
     def 'an unreadable credential config is logged and does not stop startup'() {

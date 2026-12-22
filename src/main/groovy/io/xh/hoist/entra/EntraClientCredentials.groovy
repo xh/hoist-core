@@ -68,7 +68,7 @@ class EntraClientCredentials {
     ) {
         if (assertionProvider) {
             return new EntraClientCredentials(
-                ClientCredentialFactory.createFromCallback({ assertionProvider.call()?.toString() } as Callable<String>),
+                ClientCredentialFactory.createFromCallback({ getAssertion(assertionProvider) } as Callable<String>),
                 'clientAssertion'
             )
         }
@@ -110,6 +110,15 @@ class EntraClientCredentials {
         this.credential = credential
         this.authMode = authMode
         this.certificate = certificate
+    }
+
+    /** Call the provider, accepting a GString but not an arbitrary object, such as a token wrapper. */
+    private static String getAssertion(Callable<String> provider) {
+        Object ret = provider.call()
+        if (ret != null && !(ret instanceof CharSequence)) {
+            throw new RuntimeException("Client assertion provider must return a String, but returned ${ret.getClass().name}")
+        }
+        return ret?.toString()
     }
 
     /** Extract the client certificate (public material only) from the PKCS#12 bundle. */

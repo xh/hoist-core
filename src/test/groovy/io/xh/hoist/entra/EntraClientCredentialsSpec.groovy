@@ -49,6 +49,15 @@ class EntraClientCredentialsSpec extends Specification {
         (creds.credential as IClientAssertion).assertion() == 'jwt'
     }
 
+    def 'rejects a provider that returns an object that is not a string'() {
+        when:
+        (EntraClientCredentials.create(null, null, null, { [token: 'jwt'] }).credential as IClientAssertion).assertion()
+
+        then:
+        def e = thrown(MsalClientException)
+        e.message.contains('must return a String')
+    }
+
     def 'rejects a provider that returns #label'() {
         when:
         (EntraClientCredentials.create(null, null, null, { value }).credential as IClientAssertion).assertion()

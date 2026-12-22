@@ -23,6 +23,8 @@ import org.apache.hc.client5.http.classic.methods.HttpGet
 import org.apache.hc.core5.net.URIBuilder
 
 import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeoutException
 import java.util.regex.Pattern
 
@@ -90,6 +92,10 @@ class EntraIdService extends BaseService implements DirectoryService {
         'xhEntraClientPfx', 'xhEntraClientPfxPassword'
     ]
 
+    /** @deprecated use the `xhEntraIdConfig.graphBaseUrl` config, which this service now reads. */
+    @Deprecated
+    static final String GRAPH_BASE_URL = 'https://graph.microsoft.com/v1.0'
+
     private static final Pattern GUID_PATTERN =
         Pattern.compile(/(?i)^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/)
     private static final int MAX_RETRIES = 2
@@ -109,6 +115,9 @@ class EntraIdService extends BaseService implements DirectoryService {
     private IConfidentialClientApplication _msalClient
     private EntraClientCredentials _credentials
     private Callable<String> _clientAssertionProvider
+
+    // MSAL runs on the JVM common pool by default, which hung token requests would exhaust.
+    private final ExecutorService msalExecutor = Executors.newVirtualThreadPerTaskExecutor()
     private JSONClient _jsonClient
 
     void init() {
@@ -133,8 +142,9 @@ class EntraIdService extends BaseService implements DirectoryService {
      *
      * @param provider returns a non-expired JWT, with the audience that the federated credential
      *      expects (typically `api://AzureADTokenExchange`). MSAL calls it each time it requests a
-     *      new access token, on a shared background thread. It must return promptly. It must be thread-safe and must not depend
-     *      on the current user or request. Pass null to revert to the configured credential.
+     *      new access token, on a background thread. It must be thread-safe, return promptly, and
+     *      not depend on the current user or request. Pass null to revert to the configured
+     *      credential.
      */
     void setClientAssertionProvider(Callable<String> provider) {
         synchronized (this) {
@@ -596,19 +606,21 @@ class EntraIdService extends BaseService implements DirectoryService {
             if (!tenantId || !clientId) {
                 throw new RuntimeException('EntraIdService enabled but tenant/client not configured - check xhEntraTenantId and xhEntraClientId app configs.')
             }
-            _msalClient = createMsalClient("${trimSlash(config.loginBaseUrl)}/${tenantId}", clientId, credentials.credential)
+            _msalClient = createMsalClientBuilder("${trimSlash(config.loginBaseUrl)}/${tenantId}", clientId, credentials.credential).build()
         }
         return _msalClient
     }
 
-    /** Build the MSAL client - extracted so that tests can supply a stub HTTP client. */
-    protected IConfidentialClientApplication createMsalClient(String authority, String clientId, IClientCredential credential) {
+    /** Configure the MSAL client - extracted so that tests can supply a stub HTTP client. */
+    protected ConfidentialClientApplication.Builder createMsalClientBuilder(String authority, String clientId, IClientCredential credential) {
+        // Zero is unlimited for MSAL, which rejects null and negative values.
+        int timeoutMs = Math.max(0L, config.timeoutMs ?: 0L).intValue()
         ConfidentialClientApplication
             .builder(clientId, credential)
             .authority(authority)
-            .connectTimeoutForDefaultHttpClient(config.timeoutMs.intValue())
-            .readTimeoutForDefaultHttpClient(config.timeoutMs.intValue())
-            .build()
+            .executorService(msalExecutor)
+            .connectTimeoutForDefaultHttpClient(timeoutMs)
+            .readTimeoutForDefaultHttpClient(timeoutMs)
     }
 
     /**
