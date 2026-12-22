@@ -10,6 +10,7 @@ import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import com.microsoft.aad.msal4j.ClientCredentialFactory
 import com.microsoft.aad.msal4j.ConfidentialClientApplication
 import com.microsoft.aad.msal4j.HttpMethod
 import com.microsoft.aad.msal4j.HttpRequest
@@ -27,6 +28,9 @@ import io.xh.hoist.telemetry.trace.TraceContextService
 import io.xh.hoist.test.HoistUnitTest
 import org.slf4j.LoggerFactory
 import spock.lang.Specification
+import spock.lang.Timeout
+
+import java.util.concurrent.CountDownLatch
 
 /**
  * Tests how {@link EntraIdService} selects a credential and requests Graph access tokens. MSAL runs
@@ -37,6 +41,7 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
 
     static class StubbedEntraIdService extends EntraIdService {
         final StubHttpClient httpClient = new StubHttpClient()
+        long tokenTimeoutMs = 5000
 
         protected IConfidentialClientApplication createMsalClient(String authority, String clientId, IClientCredential credential) {
             ConfidentialClientApplication
@@ -167,6 +172,72 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
 
         when:
         service.warmAccessToken()
+
+        then:
+        tokenRequests*.client_assertion == ['jwt']
+    }
+
+    @Timeout(10)
+    def 'registration gives up on a provider that hangs'() {
+        given:
+        def latch = new CountDownLatch(1)
+        service.tokenTimeoutMs = 200
+
+        when:
+        service.setClientAssertionProvider { latch.await(); 'jwt' }
+
+        then:
+        noExceptionThrown()
+        messages(Level.ERROR).size() == 1
+        messages(Level.ERROR).first().contains('Timed out')
+
+        cleanup:
+        latch.countDown()
+    }
+
+    def 'limits how long MSAL waits for the login service'() {
+        given:
+        testConfigService.set('xhEntraIdConfig', [enabled: true, timeoutMs: 1234])
+        def unstubbed = defineService(EntraIdService)
+
+        when:
+        def client = unstubbed.createMsalClient('https://login.microsoftonline.com/t', 'id', ClientCredentialFactory.createFromSecret('s'))
+
+        then:
+        client.connectTimeoutForDefaultHttpClient() == 1234
+        client.readTimeoutForDefaultHttpClient() == 1234
+    }
+
+    def 'an unreadable credential config is logged and does not stop startup'() {
+        given:
+        testConfigService.remove('xhEntraClientPfx')
+
+        when:
+        service.init()
+
+        then:
+        noExceptionThrown()
+        messages(Level.ERROR).size() == 1
+    }
+
+    def 'clearCaches without a credential logs a notice and does not throw'() {
+        when:
+        service.clearCaches()
+
+        then:
+        noExceptionThrown()
+        messages(Level.ERROR).empty
+        messages(Level.INFO).any { it.contains('setClientAssertionProvider') }
+    }
+
+    def 'enabling the service later acquires a token from the provider'() {
+        given:
+        testConfigService.set('xhEntraIdConfig', [enabled: false])
+        service.setClientAssertionProvider { 'jwt' }
+
+        when: 'an admin enables the service, which clears its caches'
+        testConfigService.set('xhEntraIdConfig', [enabled: true])
+        service.clearCaches()
 
         then:
         tokenRequests*.client_assertion == ['jwt']

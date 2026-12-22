@@ -23,11 +23,13 @@ import org.apache.hc.client5.http.classic.methods.HttpGet
 import org.apache.hc.core5.net.URIBuilder
 
 import java.util.concurrent.Callable
+import java.util.concurrent.TimeoutException
 import java.util.regex.Pattern
 
 import static grails.async.Promises.task
 import static io.xh.hoist.util.DateTimeUtils.SECONDS
 import static java.util.Collections.emptyMap
+import static java.util.concurrent.TimeUnit.MILLISECONDS
 
 /**
  * Service to query a Microsoft Entra ID tenant for users, groups, and group memberships via the
@@ -131,7 +133,7 @@ class EntraIdService extends BaseService implements DirectoryService {
      *
      * @param provider returns a non-expired JWT, with the audience that the federated credential
      *      expects (typically `api://AzureADTokenExchange`). MSAL calls it each time it requests a
-     *      new access token, on its own worker thread. It must be thread-safe and must not depend
+     *      new access token, on a shared background thread. It must return promptly. It must be thread-safe and must not depend
      *      on the current user or request. Pass null to revert to the configured credential.
      */
     void setClientAssertionProvider(Callable<String> provider) {
@@ -396,7 +398,7 @@ class EntraIdService extends BaseService implements DirectoryService {
 
         // Reload eagerly, as init() does at startup - keeps the stats above populated and
         // surfaces a bad credential now rather than on the next query.
-        if (enabled) getCredentials()
+        if (enabled) warmAccessToken()
     }
 
     //------------------------
@@ -551,11 +553,11 @@ class EntraIdService extends BaseService implements DirectoryService {
      * queries will retry token acquisition on demand.
      */
     protected void warmAccessToken() {
-        if (!hasCredential()) {
-            logInfo('No Entra ID credential available yet', 'waiting for xhEntraClientPfx, xhEntraClientSecret, or a call to setClientAssertionProvider()')
-            return
-        }
         try {
+            if (!hasCredential()) {
+                logInfo('No Entra ID credential available yet', 'waiting for xhEntraClientPfx, xhEntraClientSecret, or a call to setClientAssertionProvider()')
+                return
+            }
             acquireAccessToken()
             logInfo('Acquired Microsoft Graph access token', [tenantId: tenantId, authMode: credentials.authMode])
         } catch (Exception e) {
@@ -572,7 +574,19 @@ class EntraIdService extends BaseService implements DirectoryService {
     private String acquireAccessToken() {
         // msal4j caches tokens in-memory and renews on demand - safe to call per-request.
         def params = ClientCredentialParameters.builder([config.graphScope] as Set<String>).build()
-        msalClient.acquireToken(params).get().accessToken()
+        try {
+            return msalClient.acquireToken(params).get(tokenTimeoutMs, MILLISECONDS).accessToken()
+        } catch (TimeoutException e) {
+            throw new RuntimeException("Timed out after ${tokenTimeoutMs}ms waiting for a Microsoft Graph access token", e)
+        }
+    }
+
+    /**
+     * Max time to wait for an access token, including any call to a client assertion provider.
+     * Shorter than the 30 second limit on service init, so a timeout there is logged by this service.
+     */
+    protected long getTokenTimeoutMs() {
+        20 * SECONDS
     }
 
     private synchronized IConfidentialClientApplication getMsalClient() {
@@ -592,6 +606,8 @@ class EntraIdService extends BaseService implements DirectoryService {
         ConfidentialClientApplication
             .builder(clientId, credential)
             .authority(authority)
+            .connectTimeoutForDefaultHttpClient(config.timeoutMs.intValue())
+            .readTimeoutForDefaultHttpClient(config.timeoutMs.intValue())
             .build()
     }
 

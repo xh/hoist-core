@@ -64,7 +64,7 @@ class EntraIdConfig extends TypedConfigMap {
     String loginBaseUrl = 'https://login.microsoftonline.com'
 
     /**
-     * Time (in milliseconds) to wait for any individual Graph request to resolve, including
+     * Time (in milliseconds) to wait for any individual Graph or login request to resolve, including
      * each page of a paged result. Graph typically responds well within a second or two - a
      * request slower than this default indicates a network or configuration problem.
      */

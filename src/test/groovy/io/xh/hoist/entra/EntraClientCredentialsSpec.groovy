@@ -40,6 +40,15 @@ class EntraClientCredentialsSpec extends Specification {
         (creds.credential as IClientAssertion).assertion() == 'jwt-2'
     }
 
+    def 'accepts a provider that returns a GString'() {
+        given:
+        def token = 'jwt'
+        def creds = EntraClientCredentials.create(null, null, null, { "$token" })
+
+        expect:
+        (creds.credential as IClientAssertion).assertion() == 'jwt'
+    }
+
     def 'rejects a provider that returns #label'() {
         when:
         (EntraClientCredentials.create(null, null, null, { value }).credential as IClientAssertion).assertion()

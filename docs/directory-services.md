@@ -142,7 +142,7 @@ These soft-configs supply the connection:
 | `enabled` | `false` | Master switch |
 | `usernameAttribute` | `userPrincipalName` | Graph user field mapped to the Hoist username |
 | `stripUsernameDomain` | `false` | Strip the domain, so `jdoe@example.com` maps to `jdoe` |
-| `timeoutMs` | `10000` | Per-request timeout, applied to each page of a paged result |
+| `timeoutMs` | `10000` | Timeout for each Graph or login request, applied to each page of a paged result |
 | `cacheExpireSecs` | `300` | Query result cache duration |
 | `graphBaseUrl` | `https://graph.microsoft.com/v1.0` | Graph URL, including the API version |
 | `graphScope` | `https://graph.microsoft.com/.default` | OAuth scope requested for Graph access tokens |
@@ -258,8 +258,9 @@ parallelInit(services)
 - **Register the provider only where its token source exists.** Other environments, such as local
   development, can then use a certificate or client secret.
 
-The provider must return a non-expired JWT on every call. MSAL calls it on its own worker thread,
-so it must be thread-safe and must not depend on the current user or request.
+The provider must return a non-expired JWT on every call. MSAL calls it on a shared background
+thread, so it must be thread-safe, return promptly, and not depend on the current user or request.
+Hoist waits up to 20 seconds for each access token, including the call to the provider.
 
 Entra must also trust the token. These requirements are outside Hoist:
 
@@ -267,7 +268,8 @@ Entra must also trust the token. These requirements are outside Hoist:
   [documents as supported](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-considerations).
   SPIRE uses ES256 by default - see Microsoft's
   [SPIRE tutorial](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-spiffe-spire).
-- Entra can reach the issuer's OIDC discovery and key endpoints.
+- Entra can reach the issuer's OIDC discovery and key endpoints. The published signing keys include
+  `"use": "sig"`. For SPIRE, set `set_key_use = true` on its OIDC discovery provider.
 - The app registration has a **federated credential** that matches the token's `iss`, `sub` and
   `aud` claims exactly. The recommended audience is `api://AzureADTokenExchange`.
 
@@ -436,7 +438,7 @@ places, and the second is the confusing one:
 ### Rejected client assertion (Entra ID)
 
 Entra rejects an assertion that does not match the app registration's federated credential. The
-error appears in the log when the app registers its provider. To find the mismatch, decode the
+error appears in the log when `EntraIdService` requests a token. To find the mismatch, decode the
 token locally:
 
 ```bash
@@ -444,7 +446,8 @@ printf '%s' "$TOKEN" | jq -R 'split(".")[0:2] | map(gsub("-";"+") | gsub("_";"/"
 ```
 
 Confirm that `alg` is `RS256`, then compare `iss`, `sub` and `aud` with the federated credential.
-The match is exact and case-sensitive. A new federated credential also takes time to propagate, so
+The match is exact and case-sensitive. If the token looks correct, confirm that the issuer's key
+endpoint publishes `"use": "sig"`, which the token does not show. A new federated credential also takes time to propagate, so
 a request made soon after its creation can fail.
 
 > [!CAUTION]

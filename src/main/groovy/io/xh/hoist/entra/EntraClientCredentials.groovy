@@ -68,7 +68,7 @@ class EntraClientCredentials {
     ) {
         if (assertionProvider) {
             return new EntraClientCredentials(
-                ClientCredentialFactory.createFromCallback(assertionProvider),
+                ClientCredentialFactory.createFromCallback({ assertionProvider.call()?.toString() } as Callable<String>),
                 'clientAssertion'
             )
         }
