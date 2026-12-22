@@ -16,6 +16,7 @@ import io.xh.hoist.directory.DirectoryService
 import io.xh.hoist.util.ErrorOr
 import org.apache.directory.api.ldap.model.entry.Attribute
 import org.apache.directory.api.ldap.model.exception.LdapAuthenticationException
+import org.apache.directory.api.ldap.model.filter.FilterEncoder
 import org.apache.directory.api.ldap.model.message.SearchScope
 import org.apache.directory.ldap.client.api.LdapConnectionConfig
 import org.apache.directory.ldap.client.api.LdapNetworkConnection
@@ -71,7 +72,7 @@ class LdapService extends BaseService implements DirectoryService {
      */
     LdapPerson lookupUser(String username) {
         withDebug(["Looking up user", [username: username]]) {
-            searchOne("($usernameAttribute=$username)", LdapPerson, true)
+            searchOne("($usernameAttribute=${escape(username)})", LdapPerson, true)
         }
     }
 
@@ -91,7 +92,8 @@ class LdapService extends BaseService implements DirectoryService {
      */
     List<LdapGroup> findGroups(String sNamePart) {
         withDebug("Finding groups with name matching *$sNamePart*") {
-            searchMany("(|(sAMAccountName=*$sNamePart*)(cn=*$sNamePart*))", LdapGroup, true)
+            String part = escape(sNamePart)
+            searchMany("(|(sAMAccountName=*$part*)(cn=*$part*))", LdapGroup, true)
         }
     }
 
@@ -121,7 +123,8 @@ class LdapService extends BaseService implements DirectoryService {
 
     /**
      * Search for a single object, returning the first match found.
-     * @param baseFilter an LDAP filter to be appended to the objectCategory filter.
+     * @param baseFilter an LDAP filter to be appended to the objectCategory filter. Escape any
+     *      values within it, e.g. with `FilterEncoder.encodeFilterValue`.
      * @param objType type of Hoist-Core LdapObject to search for - must be or extend LdapObject, LdapPerson, or LdapGroup
      * @param strictMode if true, this method will throw if any lookups fail
      * @return first match found in the form of objType
@@ -136,7 +139,8 @@ class LdapService extends BaseService implements DirectoryService {
 
     /**
      * Search for multiple objects, returning all matches found.
-     * @param baseFilter an LDAP filter to be appended to the objectCategory filter.
+     * @param baseFilter an LDAP filter to be appended to the objectCategory filter. Escape any
+     *      values within it, e.g. with `FilterEncoder.encodeFilterValue`.
      * @param objType type of Hoist-Core LdapObject to search for - must be or extend LdapObject, LdapPerson, or LdapGroup
      * @param strictMode if true, this method will throw if any lookups fail
      * @return list of all matches found in the form of objType
@@ -164,7 +168,7 @@ class LdapService extends BaseService implements DirectoryService {
         withDebug(["Attempting LDAP bind to authenticate user", [username: username]]) {
             for (server in config.servers) {
                 String host = server.host
-                List<LdapPerson> matches = doQuery(server, "($usernameAttribute=$username)", LdapPerson, true)
+                List<LdapPerson> matches = doQuery(server, "($usernameAttribute=${escape(username)})", LdapPerson, true)
                 if (matches) {
                     if (matches.size() > 1) throw new RuntimeException("Multiple user records found for $username")
                     LdapPerson user = matches.first()
@@ -258,13 +262,14 @@ class LdapService extends BaseService implements DirectoryService {
     // Implementation
     //----------------------
     private LdapGroup lookupGroupInternal(String dn, boolean strictMode) {
-        searchOne("(distinguishedName=$dn)", LdapGroup, strictMode)
+        searchOne("(distinguishedName=${escape(dn)})", LdapGroup, strictMode)
     }
 
     private List<LdapPerson> lookupGroupMembersInternal(String dn, boolean strictMode) {
         // See LdapConfig.useMatchingRuleInChain regarding this AD-specific query
+        String escaped = escape(dn)
         config.useMatchingRuleInChain ?
-            searchMany("(|(memberOf=$dn) (memberOf:1.2.840.113556.1.4.1941:=$dn))", LdapPerson, strictMode) :
+            searchMany("(|(memberOf=$escaped) (memberOf:1.2.840.113556.1.4.1941:=$escaped))", LdapPerson, strictMode) :
             lookupMembersRecursive(dn, strictMode).values().asList()
     }
 
@@ -275,15 +280,25 @@ class LdapService extends BaseService implements DirectoryService {
         Set<String> visited = new HashSet<String>()
     ) {
         if (visited.add(dn)) {
+            String filter = "(memberOf=${escape(dn)})"
+
             // Add direct users
-            searchMany("(memberOf=$dn)", LdapPerson, strictMode)
+            searchMany(filter, LdapPerson, strictMode)
                 .each { members[it.distinguishedname] = it}
 
             // Recursively add nested groups
-            searchMany("(memberOf=$dn)", LdapGroup, strictMode)
+            searchMany(filter, LdapGroup, strictMode)
                 .each {lookupMembersRecursive(it.distinguishedname, strictMode, members, visited)}
         }
         return members
+    }
+
+    /**
+     * Escape a value for use in a search filter. DNs can contain characters that are special in a
+     * filter, e.g. parentheses, and usernames can come from a login form.
+     */
+    private static String escape(String value) {
+        FilterEncoder.encodeFilterValue(String.valueOf(value))
     }
 
     // CompileDynamic to support the polymorphic static dispatch of objType.keys / objType.create,
@@ -334,7 +349,7 @@ class LdapService extends BaseService implements DirectoryService {
         return ret
     }
 
-    private LdapNetworkConnection createConnection(String host) {
+    protected LdapNetworkConnection createConnection(String host) {
         def ret = new LdapConnectionConfig()
         ret.ldapHost = host
         ret.ldapPort = ret.defaultLdapPort
