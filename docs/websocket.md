@@ -196,6 +196,16 @@ via `HttpSessionHandshakeInterceptor`. This bean is conditionally registered onl
 |----------|------|---------|-------------|
 | `hoist.enableWebSockets` | `Boolean` | `true` | Master switch. When `false`, the `HoistWebSocketConfigurer` bean is not registered and no WebSocket endpoint is exposed. Set in `application.groovy`. |
 
+### Allowed origins
+
+`/xhWebSocket` allows the same origins as the app's CORS config: `grails.cors.allowedOrigins` plus
+`grails.cors.allowedOriginPatterns`. Per-path `grails.cors.mappings` do not apply. Hoist's default
+CORS config allows any origin. To limit both, set the app's own list in `application.groovy`:
+
+```groovy
+grails.cors.allowedOriginPatterns = ['https://portal.example.com', 'https://*.example.org']
+```
+
 ### Soft configuration (AppConfig)
 
 | Config key | Type | Default | Description |
