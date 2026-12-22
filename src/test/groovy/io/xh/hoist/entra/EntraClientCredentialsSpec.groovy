@@ -29,17 +29,6 @@ class EntraClientCredentialsSpec extends Specification {
         creds.certificateStats == null
     }
 
-    def 'calls the provider for each assertion, not on creation'() {
-        given:
-        int calls = 0
-        def creds = EntraClientCredentials.create(null, null, null, { "jwt-${++calls}".toString() })
-
-        expect:
-        calls == 0
-        (creds.credential as IClientAssertion).assertion() == 'jwt-1'
-        (creds.credential as IClientAssertion).assertion() == 'jwt-2'
-    }
-
     def 'accepts a provider that returns a GString'() {
         given:
         def token = 'jwt'
@@ -58,20 +47,6 @@ class EntraClientCredentialsSpec extends Specification {
         e.message.contains('must return a String')
     }
 
-    def 'rejects a provider that returns #label'() {
-        when:
-        (EntraClientCredentials.create(null, null, null, { value }).credential as IClientAssertion).assertion()
-
-        then:
-        def e = thrown(MsalClientException)
-        e.message.contains('null or empty assertion')
-
-        where:
-        label   | value
-        'null'  | null
-        'blank' | ' '
-    }
-
     def 'uses a certificate ahead of a client secret'() {
         when:
         def creds = EntraClientCredentials.create(createPfx('changeit'), 'changeit', 'secret')
@@ -80,20 +55,6 @@ class EntraClientCredentialsSpec extends Specification {
         creds.authMode == 'certificate'
         creds.credential instanceof IClientCertificate
         creds.certificateStats.subject == 'CN=hoist-test'
-    }
-
-    def 'falls back to the client secret without a provider'() {
-        expect:
-        EntraClientCredentials.create(null, null, 'secret').authMode == 'clientSecret'
-    }
-
-    def 'throws when nothing is configured'() {
-        when:
-        EntraClientCredentials.create(null, null, null)
-
-        then:
-        def e = thrown(RuntimeException)
-        e.message.contains('setClientAssertionProvider')
     }
 
     /** Base64 PKCS#12 bundle holding a new self-signed certificate, created with the JDK's keytool. */

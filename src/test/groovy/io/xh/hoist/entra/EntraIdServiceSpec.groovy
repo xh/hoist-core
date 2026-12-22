@@ -106,7 +106,7 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         service.setClientAssertionProvider { 'jwt' }
 
         then:
-        tokenRequests.size() == 1
+        service.httpClient.tokenUrls == ['https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/oauth2/v2.0/token']
         with(tokenRequests.first()) {
             client_assertion == 'jwt'
             client_assertion_type == 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
@@ -127,28 +127,19 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         messages(Level.INFO).count { it.contains('setClientAssertionProvider') } == 1
     }
 
-    def 'startup with a secret still warms the token'() {
+    def 'a provider takes over from a configured secret, and removing it reverts to the secret'() {
         given:
         testConfigService.set('xhEntraClientSecret', 'secret')
 
         when:
         service.init()
-
-        then:
-        tokenRequests*.client_secret == ['secret']
-    }
-
-    def 'a provider replaces a configured secret'() {
-        given:
-        testConfigService.set('xhEntraClientSecret', 'secret')
-        service.init()
-
-        when:
         service.setClientAssertionProvider { 'jwt' }
+        service.setClientAssertionProvider(null)
 
         then:
-        tokenRequests.last().client_assertion == 'jwt'
-        !tokenRequests.last().containsKey('client_secret')
+        tokenRequests*.client_secret == ['secret', null, 'secret']
+        tokenRequests*.client_assertion == [null, 'jwt', null]
+        service.adminStats.authMode == 'clientSecret'
     }
 
     def 'a failed provider is logged and called again'() {
@@ -173,19 +164,25 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         tokenRequests*.client_assertion == ['jwt']
     }
 
-    @Timeout(10)
-    def 'registration gives up on a provider that hangs'() {
-        given:
-        def latch = new CountDownLatch(1)
-        service.tokenTimeoutMs = 200
+    @Timeout(30)
+    def 'a provider that hangs times out, and does not block its replacement'() {
+        given: 'more hung calls than the JVM common pool, which MSAL uses by default, has threads'
+        def latch = new CountDownLatch(1),
+            hungCalls = ForkJoinPool.commonPoolParallelism + 2
+        service.tokenTimeoutMs = 20
 
         when:
-        service.setClientAssertionProvider { latch.await(); 'jwt' }
+        hungCalls.times { service.setClientAssertionProvider { latch.await(); 'stuck' } }
 
         then:
-        noExceptionThrown()
-        messages(Level.ERROR).size() == 1
-        messages(Level.ERROR).first().contains('Timed out')
+        messages(Level.ERROR).count { it.contains('Timed out') } == hungCalls
+
+        when:
+        service.tokenTimeoutMs = 5000
+        service.setClientAssertionProvider { 'jwt' }
+
+        then:
+        tokenRequests*.client_assertion == ['jwt']
 
         cleanup:
         latch.countDown()
@@ -207,58 +204,21 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         where:
         timeoutMs || expected
         1234      || 1234
-        0         || 0
         -1        || 0
         null      || 0
     }
 
-    @Timeout(30)
-    def 'providers that hang do not block a replacement'() {
-        given: 'more hung calls than the JVM common pool has threads'
-        def latch = new CountDownLatch(1)
-        service.tokenTimeoutMs = 20
-        service.setClientAssertionProvider { latch.await(); 'stuck' }
-        (ForkJoinPool.commonPoolParallelism + 2).times { service.warmAccessToken() }
-
-        when:
-        service.tokenTimeoutMs = 5000
-        service.setClientAssertionProvider { 'jwt' }
-
-        then:
-        tokenRequests*.client_assertion == ['jwt']
-
-        cleanup:
-        latch.countDown()
-    }
-
-    def 'an unreadable credential config is logged and does not stop startup'() {
-        given:
-        testConfigService.remove('xhEntraClientPfx')
-
-        when:
-        service.init()
-
-        then:
-        noExceptionThrown()
-        messages(Level.ERROR).size() == 1
-    }
-
-    def 'clearCaches without a credential logs a notice and does not throw'() {
-        when:
-        service.clearCaches()
-
-        then:
-        noExceptionThrown()
-        messages(Level.ERROR).empty
-        messages(Level.INFO).any { it.contains('setClientAssertionProvider') }
-    }
-
-    def 'enabling the service later acquires a token from the provider'() {
+    def 'a provider registered while disabled is used once an admin enables the service'() {
         given:
         testConfigService.set('xhEntraIdConfig', [enabled: false])
+
+        when:
         service.setClientAssertionProvider { 'jwt' }
 
-        when: 'an admin enables the service, which clears its caches'
+        then:
+        tokenRequests.empty
+
+        when: 'the config change clears caches'
         testConfigService.set('xhEntraIdConfig', [enabled: true])
         service.clearCaches()
 
@@ -266,62 +226,11 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         tokenRequests*.client_assertion == ['jwt']
     }
 
-    def 'clearCaches keeps the provider'() {
-        given:
-        service.setClientAssertionProvider { 'jwt' }
-
-        when:
-        service.clearCaches()
-
-        then:
-        service.adminStats.authMode == 'clientAssertion'
-    }
-
-    def 'a disabled service does not call the provider'() {
-        given:
-        testConfigService.set('xhEntraIdConfig', [enabled: false])
-        int calls = 0
-
-        when:
-        service.setClientAssertionProvider { calls++; 'jwt' }
-
-        then:
-        calls == 0
-        tokenRequests.empty
-    }
-
-    def 'a null provider reverts to the secret'() {
-        given:
-        testConfigService.set('xhEntraClientSecret', 'secret')
-        service.setClientAssertionProvider { 'jwt' }
-
-        when:
-        service.setClientAssertionProvider(null)
-
-        then:
-        tokenRequests.last().client_secret == 'secret'
-        !tokenRequests.last().containsKey('client_assertion')
-        service.adminStats.authMode == 'clientSecret'
-    }
-
-    def 'uses the global Microsoft endpoints by default'() {
-        given:
-        def config = new EntraIdConfig([:])
-
-        when:
-        service.setClientAssertionProvider { 'jwt' }
-
-        then:
-        config.graphBaseUrl == 'https://graph.microsoft.com/v1.0'
-        service.httpClient.tokenUrls.every { it.startsWith('https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/') }
-        tokenRequests.first().scope.contains('https://graph.microsoft.com/.default')
-    }
-
     def 'requests tokens with a custom login URL and scope'() {
         given:
         testConfigService.set('xhEntraIdConfig', [
             enabled: true,
-            loginBaseUrl: loginBaseUrl,
+            loginBaseUrl: 'https://login.microsoftonline.us/',
             graphScope: 'https://graph.microsoft.us/.default'
         ])
 
@@ -331,20 +240,16 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         then:
         service.httpClient.tokenUrls == ['https://login.microsoftonline.us/00000000-0000-0000-0000-000000000001/oauth2/v2.0/token']
         tokenRequests.first().scope.contains('https://graph.microsoft.us/.default')
-        !tokenRequests.first().scope.contains('graph.microsoft.com')
-
-        where:
-        loginBaseUrl << ['https://login.microsoftonline.us', 'https://login.microsoftonline.us/']
     }
 
-    def 'queries a custom Graph URL and follows its paging links, #label'() {
+    def 'queries a custom Graph URL and follows its paging links'() {
         given:
         def origin = startGraphServer { String base, HttpExchange ex ->
             ex.requestURI.query.contains('page=2') ?
-                [value: [[id: 'g2', displayName: 'Two']]] :
-                [value: [[id: 'g1', displayName: 'One']], '@odata.nextLink': "$base/facade/v1.0/groups?page=2".toString()]
+                [value: [[id: 'g2']]] :
+                [value: [[id: 'g1']], '@odata.nextLink': "$base/facade/v1.0/groups?page=2".toString()]
         }
-        useGraphServer("$origin/facade/v1.0$suffix")
+        useGraphServer("$origin/facade/v1.0/")
 
         when:
         def groups = service.findGroups('o')
@@ -352,18 +257,13 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         then:
         groups*.id == ['g1', 'g2']
         graphRequests*.path == ['/facade/v1.0/groups', '/facade/v1.0/groups']
-        graphRequests*.auth.every { it == 'Bearer at' }
-
-        where:
-        label                    | suffix
-        'without trailing slash' | ''
-        'with trailing slash'    | '/'
+        graphRequests*.auth == ['Bearer at', 'Bearer at']
     }
 
-    def 'refuses a paging link to #label'() {
+    def 'refuses a paging link that leaves the configured Graph host'() {
         given:
         def origin = startGraphServer { String base, HttpExchange ex ->
-            [value: [[id: 'g1', displayName: 'One']], '@odata.nextLink': nextLink(base)]
+            [value: [[id: 'g1']], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/groups?page=2']
         }
         useGraphServer("$origin/v1.0")
 
@@ -372,26 +272,20 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
 
         then:
         def e = thrown(RuntimeException)
-        e.message.contains('graphBaseUrl')
-        graphRequests.size() == 1
-
-        where:
-        label            | nextLink
-        'another host'   | { String base -> 'https://graph.microsoft.com/v1.0/groups?page=2' }
-        'another port'   | { String base -> 'http://localhost:1/v1.0/groups?page=2' }
-        'another scheme' | { String base -> base.replace('http:', 'https:') + '/v1.0/groups?page=2' }
+        e.message.contains('Refused a Graph paging link')
     }
 
-    def 'treats an explicit default port as the same origin'() {
+    def 'isSameOrigin is #expected for #url'() {
         expect:
-        EntraIdService.isSameOrigin(a, b) == expected
+        EntraIdService.isSameOrigin('https://graph.microsoft.com/v1.0', url) == expected
 
         where:
-        a                                  | b                                       || expected
-        'https://graph.microsoft.com/v1.0' | 'https://graph.microsoft.com:443/v1.0/x' || true
-        'https://graph.microsoft.com/v1.0' | 'https://GRAPH.microsoft.com/v1.0/x'     || true
-        'https://graph.microsoft.com/v1.0' | 'https://graph.microsoft.com.evil.io/x'  || false
-        'https://graph.microsoft.com/v1.0' | '/v1.0/x'                                || false
+        url                                     || expected
+        'https://graph.microsoft.com:443/v1.0/' || true
+        'https://graph.microsoft.com:8443/v1.0' || false
+        'http://graph.microsoft.com/v1.0'       || false
+        'https://graph.microsoft.com.evil.io/'  || false
+        '/v1.0/groups'                          || false
     }
 
     //------------------

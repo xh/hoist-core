@@ -445,20 +445,12 @@ places, and the second is the confusing one:
 ### Rejected client assertion (Entra ID)
 
 Entra rejects an assertion that does not match the app registration's federated credential. The
-error appears in the log when `EntraIdService` requests a token. To find the mismatch, decode the
-token locally:
+error appears in the log when `EntraIdService` requests a token. Check these causes:
 
-```bash
-printf '%s' "$TOKEN" | jq -R 'split(".")[0:2] | map(gsub("-";"+") | gsub("_";"/") | @base64d | fromjson)'
-```
-
-Confirm that `alg` is `RS256`, then compare `iss`, `sub` and `aud` with the federated credential.
-The match is exact and case-sensitive. If the token looks correct, confirm that the issuer's key
-endpoint publishes `"use": "sig"`, which the token does not show. A new federated credential also
-takes time to propagate, so a request made soon after its creation can fail.
-
-> [!CAUTION]
-> The token is a live credential. Do not paste it into a website to decode it.
+- The `iss`, `sub` or `aud` claim differs from the federated credential. The match is exact and
+  case-sensitive.
+- The issuer does not sign with RS256, or its published keys omit `"use": "sig"`.
+- The federated credential is new. It takes time to propagate, so an early request can fail.
 
 ### Per-request directory lookups on the auth path
 
