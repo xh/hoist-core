@@ -69,14 +69,14 @@ class LdapServiceSpec extends Specification implements ServiceUnitTest<LdapServi
         'a login'                          | false        | 'j*)(cn=*' | { it.authenticate('j*)(cn=*', 'pwd') }
     }
 
-    def 'searches for groups by a name with parentheses, and keeps * as a wildcard'() {
+    def 'searches for groups by a literal name part'() {
         when:
         service.findGroups('Ops*(EMEA)')
 
         then:
         def nodes = leaves(filters.first()).findAll { it instanceof SubstringNode } as List<SubstringNode>
         nodes*.attribute == ['sAMAccountName', 'cn']
-        nodes*.any == [['Ops', '(EMEA)']] * 2
+        nodes*.any == [['Ops*(EMEA)']] * 2
     }
 
     //------------------

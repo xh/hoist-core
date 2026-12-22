@@ -92,8 +92,7 @@ class LdapService extends BaseService implements DirectoryService {
      */
     List<LdapGroup> findGroups(String sNamePart) {
         withDebug("Finding groups with name matching *$sNamePart*") {
-            // Keep any `*` as a wildcard, as an account name cannot contain one.
-            String part = escape(sNamePart).replace('\\2A', '*')
+            String part = escape(sNamePart)
             searchMany("(|(sAMAccountName=*$part*)(cn=*$part*))", LdapGroup, true)
         }
     }
