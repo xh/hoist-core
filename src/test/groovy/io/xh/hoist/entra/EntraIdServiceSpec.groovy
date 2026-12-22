@@ -17,9 +17,13 @@ import com.microsoft.aad.msal4j.HttpResponse
 import com.microsoft.aad.msal4j.IClientCredential
 import com.microsoft.aad.msal4j.IConfidentialClientApplication
 import com.microsoft.aad.msal4j.IHttpClient
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
 import grails.testing.services.ServiceUnitTest
+import groovy.json.JsonOutput
 import io.xh.hoist.config.AppConfig
 import io.xh.hoist.log.LogSupportMarker
+import io.xh.hoist.telemetry.trace.TraceContextService
 import io.xh.hoist.test.HoistUnitTest
 import org.slf4j.LoggerFactory
 import spock.lang.Specification
@@ -27,16 +31,17 @@ import spock.lang.Specification
 /**
  * Tests how {@link EntraIdService} selects a credential and requests Graph access tokens. MSAL runs
  * for real against a stub HTTP client, so assertions cover the token request that Entra would get.
+ * Graph queries run against a local HTTP server, via the `graphBaseUrl` config.
  */
 class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraIdServiceSpec.StubbedEntraIdService>, HoistUnitTest {
 
     static class StubbedEntraIdService extends EntraIdService {
         final StubHttpClient httpClient = new StubHttpClient()
 
-        protected IConfidentialClientApplication createMsalClient(String tenantId, String clientId, IClientCredential credential) {
+        protected IConfidentialClientApplication createMsalClient(String authority, String clientId, IClientCredential credential) {
             ConfidentialClientApplication
                 .builder(clientId, credential)
-                .authority("https://login.microsoftonline.com/${tenantId}")
+                .authority(authority)
                 .httpClient(httpClient)
                 .build()
         }
@@ -45,12 +50,14 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
     /** Stands in for the Entra login endpoints. Records the decoded form body of each token request. */
     static class StubHttpClient implements IHttpClient {
         final List<Map<String, String>> tokenRequests = [].asSynchronized()
+        final List<String> tokenUrls = [].asSynchronized()
 
         HttpResponse send(HttpRequest request) {
             def ret = new HttpResponse()
             ret.statusCode(200)
             ret.addHeaders(['Content-Type': ['application/json']])
             if (request.httpMethod() == HttpMethod.POST) {
+                tokenUrls << request.url().toString()
                 tokenRequests << request.body().split('&').collectEntries {
                     def (k, v) = it.split('=', 2)
                     [URLDecoder.decode(k, 'UTF-8'), URLDecoder.decode(v, 'UTF-8')]
@@ -66,6 +73,8 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
     private Logger logger
     private Level origLevel
     private ListAppender<ILoggingEvent> appender
+    private HttpServer graphServer
+    private List<Map> graphRequests = [].asSynchronized()
 
     def setup() {
         testConfigService.registerTypedConfig('xhEntraIdConfig', EntraIdConfig).setAll([
@@ -88,6 +97,7 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
     def cleanup() {
         logger.detachAppender(appender)
         logger.level = origLevel
+        graphServer?.stop(0)
     }
 
     def 'registering a provider acquires a Graph token with its assertion'() {
@@ -200,9 +210,120 @@ class EntraIdServiceSpec extends Specification implements ServiceUnitTest<EntraI
         service.adminStats.authMode == 'clientSecret'
     }
 
+    def 'uses the global Microsoft endpoints by default'() {
+        given:
+        def config = new EntraIdConfig([:])
+
+        when:
+        service.setClientAssertionProvider { 'jwt' }
+
+        then:
+        config.graphBaseUrl == 'https://graph.microsoft.com/v1.0'
+        service.httpClient.tokenUrls.every { it.startsWith('https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/') }
+        tokenRequests.first().scope.contains('https://graph.microsoft.com/.default')
+    }
+
+    def 'requests tokens with a custom login URL and scope'() {
+        given:
+        testConfigService.set('xhEntraIdConfig', [
+            enabled: true,
+            loginBaseUrl: loginBaseUrl,
+            graphScope: 'https://graph.microsoft.us/.default'
+        ])
+
+        when:
+        service.setClientAssertionProvider { 'jwt' }
+
+        then:
+        service.httpClient.tokenUrls == ['https://login.microsoftonline.us/00000000-0000-0000-0000-000000000001/oauth2/v2.0/token']
+        tokenRequests.first().scope.contains('https://graph.microsoft.us/.default')
+        !tokenRequests.first().scope.contains('graph.microsoft.com')
+
+        where:
+        loginBaseUrl << ['https://login.microsoftonline.us', 'https://login.microsoftonline.us/']
+    }
+
+    def 'queries a custom Graph URL and follows its paging links, #label'() {
+        given:
+        def origin = startGraphServer { String base, HttpExchange ex ->
+            ex.requestURI.query.contains('page=2') ?
+                [value: [[id: 'g2', displayName: 'Two']]] :
+                [value: [[id: 'g1', displayName: 'One']], '@odata.nextLink': "$base/facade/v1.0/groups?page=2".toString()]
+        }
+        useGraphServer("$origin/facade/v1.0$suffix")
+
+        when:
+        def groups = service.findGroups('o')
+
+        then:
+        groups*.id == ['g1', 'g2']
+        graphRequests*.path == ['/facade/v1.0/groups', '/facade/v1.0/groups']
+        graphRequests*.auth.every { it == 'Bearer at' }
+
+        where:
+        label                    | suffix
+        'without trailing slash' | ''
+        'with trailing slash'    | '/'
+    }
+
+    def 'refuses a paging link to #label'() {
+        given:
+        def origin = startGraphServer { String base, HttpExchange ex ->
+            [value: [[id: 'g1', displayName: 'One']], '@odata.nextLink': nextLink(base)]
+        }
+        useGraphServer("$origin/v1.0")
+
+        when:
+        service.findGroups('o')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('graphBaseUrl')
+        graphRequests.size() == 1
+
+        where:
+        label            | nextLink
+        'another host'   | { String base -> 'https://graph.microsoft.com/v1.0/groups?page=2' }
+        'another port'   | { String base -> 'http://localhost:1/v1.0/groups?page=2' }
+        'another scheme' | { String base -> base.replace('http:', 'https:') + '/v1.0/groups?page=2' }
+    }
+
+    def 'treats an explicit default port as the same origin'() {
+        expect:
+        EntraIdService.isSameOrigin(a, b) == expected
+
+        where:
+        a                                  | b                                       || expected
+        'https://graph.microsoft.com/v1.0' | 'https://graph.microsoft.com:443/v1.0/x' || true
+        'https://graph.microsoft.com/v1.0' | 'https://GRAPH.microsoft.com/v1.0/x'     || true
+        'https://graph.microsoft.com/v1.0' | 'https://graph.microsoft.com.evil.io/x'  || false
+        'https://graph.microsoft.com/v1.0' | '/v1.0/x'                                || false
+    }
+
     //------------------
     // Implementation
     //------------------
+    /** Start a local stand-in for Graph. Returns its origin, e.g. `http://localhost:54321`. */
+    private String startGraphServer(Closure<Map> handler) {
+        graphServer = HttpServer.create(new InetSocketAddress('localhost', 0), 0)
+        String origin = "http://localhost:${graphServer.address.port}"
+        graphServer.createContext('/') { HttpExchange ex ->
+            graphRequests << [path: ex.requestURI.path, auth: ex.requestHeaders.getFirst('Authorization')]
+            byte[] body = JsonOutput.toJson(handler(origin, ex)).getBytes('UTF-8')
+            ex.responseHeaders.set('Content-Type', 'application/json')
+            ex.sendResponseHeaders(200, body.length)
+            ex.responseBody.withStream { it.write(body) }
+        }
+        graphServer.start()
+        return origin
+    }
+
+    private void useGraphServer(String graphBaseUrl) {
+        defineService(TraceContextService) // used by JSONClient
+        testConfigService.set('xhEntraIdConfig', [enabled: true, graphBaseUrl: graphBaseUrl])
+        service.setClientAssertionProvider { 'jwt' }
+    }
+
     private List<Map<String, String>> getTokenRequests() {
         service.httpClient.tokenRequests
     }

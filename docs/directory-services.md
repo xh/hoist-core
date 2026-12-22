@@ -144,6 +144,9 @@ These soft-configs supply the connection:
 | `stripUsernameDomain` | `false` | Strip the domain, so `jdoe@example.com` maps to `jdoe` |
 | `timeoutMs` | `10000` | Per-request timeout, applied to each page of a paged result |
 | `cacheExpireSecs` | `300` | Query result cache duration |
+| `graphBaseUrl` | `https://graph.microsoft.com/v1.0` | Graph URL, including the API version |
+| `graphScope` | `https://graph.microsoft.com/.default` | OAuth scope requested for Graph access tokens |
+| `loginBaseUrl` | `https://login.microsoftonline.com` | Entra ID login service, without the tenant ID |
 
 - **`xhEntraTenantId`** (string) - tenant ID (GUID) of the Entra ID tenant.
 - **`xhEntraClientId`** (string) - client ID (GUID) of the app registration.
@@ -269,6 +272,22 @@ Entra must also trust the token. These requirements are outside Hoist:
   `aud` claims exactly. The recommended audience is `api://AzureADTokenExchange`.
 
 The Graph application permissions listed above are still required.
+
+#### Custom endpoints
+
+The default URLs suit the global Microsoft cloud. Change them in `xhEntraIdConfig` for two cases:
+
+- **A national cloud.** Set all three keys to the endpoints of that cloud. Microsoft lists them in
+  [national cloud deployments](https://learn.microsoft.com/en-us/graph/deployments).
+- **A gateway in front of Graph.** Set `graphBaseUrl` to a gateway that serves the same API, for
+  example one that filters results. Also set `graphScope` if the gateway requires a token for its
+  own app registration. Otherwise, it receives a normal Graph token.
+
+A gateway must rewrite the `@odata.nextLink` URLs in Graph responses to point to itself. Graph
+returns a large result in pages and links each page to the next with a full URL. A query fails if
+that link points to any origin other than that of `graphBaseUrl`. Without this check, later pages
+would bypass the gateway. The gateway must also pass through Graph status codes and the
+`ConsistencyLevel` request header, which group searches require.
 
 #### Shared IDs and startup
 

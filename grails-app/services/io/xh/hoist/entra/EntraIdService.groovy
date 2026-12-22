@@ -88,9 +88,6 @@ class EntraIdService extends BaseService implements DirectoryService {
         'xhEntraClientPfx', 'xhEntraClientPfxPassword'
     ]
 
-    static final String GRAPH_BASE_URL = 'https://graph.microsoft.com/v1.0'
-
-    private static final Set<String> GRAPH_SCOPES = ['https://graph.microsoft.com/.default'] as Set
     private static final Pattern GUID_PATTERN =
         Pattern.compile(/(?i)^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/)
     private static final int MAX_RETRIES = 2
@@ -493,12 +490,34 @@ class EntraIdService extends BaseService implements DirectoryService {
             def value = page.value
             if (value instanceof List) ret.addAll(value as List<Map>)
             url = page['@odata.nextLink']
+            if (url && !isSameOrigin(config.graphBaseUrl, url)) {
+                throw new RuntimeException("Refused a Graph paging link to '${URI.create(url).host}' - it does not match the scheme, host and port of xhEntraIdConfig.graphBaseUrl. A gateway in front of Graph must rewrite '@odata.nextLink' URLs.")
+            }
         }
         return ret
     }
 
+    /** True if both URLs are absolute, with the same scheme, host, and (explicit or default) port. */
+    protected static boolean isSameOrigin(String a, String b) {
+        String originA = getOrigin(a)
+        return originA && originA == getOrigin(b)
+    }
+
+    /** Normalized `scheme://host:port` of an absolute http(s) URL, or null if not one. */
+    private static String getOrigin(String url) {
+        def uri = URI.create(url)
+        String scheme = uri.scheme?.toLowerCase()
+        if (!uri.host || !(scheme in ['http', 'https'])) return null
+        int port = uri.port != -1 ? uri.port : (scheme == 'https' ? 443 : 80)
+        return "$scheme://${uri.host.toLowerCase()}:$port"
+    }
+
+    private static String trimSlash(String url) {
+        url.endsWith('/') ? url[0..-2] : url
+    }
+
     private String buildUrl(String path, Map<String, String> params) {
-        def builder = new URIBuilder(GRAPH_BASE_URL + path)
+        def builder = new URIBuilder(trimSlash(config.graphBaseUrl) + path)
         params.each { k, v -> builder.addParameter(k, v) }
         builder.build().toString()
     }
@@ -552,7 +571,7 @@ class EntraIdService extends BaseService implements DirectoryService {
 
     private String acquireAccessToken() {
         // msal4j caches tokens in-memory and renews on demand - safe to call per-request.
-        def params = ClientCredentialParameters.builder(GRAPH_SCOPES).build()
+        def params = ClientCredentialParameters.builder([config.graphScope] as Set<String>).build()
         msalClient.acquireToken(params).get().accessToken()
     }
 
@@ -563,16 +582,16 @@ class EntraIdService extends BaseService implements DirectoryService {
             if (!tenantId || !clientId) {
                 throw new RuntimeException('EntraIdService enabled but tenant/client not configured - check xhEntraTenantId and xhEntraClientId app configs.')
             }
-            _msalClient = createMsalClient(tenantId, clientId, credentials.credential)
+            _msalClient = createMsalClient("${trimSlash(config.loginBaseUrl)}/${tenantId}", clientId, credentials.credential)
         }
         return _msalClient
     }
 
     /** Build the MSAL client - extracted so that tests can supply a stub HTTP client. */
-    protected IConfidentialClientApplication createMsalClient(String tenantId, String clientId, IClientCredential credential) {
+    protected IConfidentialClientApplication createMsalClient(String authority, String clientId, IClientCredential credential) {
         ConfidentialClientApplication
             .builder(clientId, credential)
-            .authority("https://login.microsoftonline.com/${tenantId}")
+            .authority(authority)
             .build()
     }
 
