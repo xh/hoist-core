@@ -8,6 +8,7 @@ package io.xh.hoist.entra
 
 import com.microsoft.aad.msal4j.ClientCredentialParameters
 import com.microsoft.aad.msal4j.ConfidentialClientApplication
+import com.microsoft.aad.msal4j.IClientCredential
 import com.microsoft.aad.msal4j.IConfidentialClientApplication
 import grails.async.Promise
 import groovy.transform.CompileStatic
@@ -21,6 +22,7 @@ import io.xh.hoist.util.ErrorOr
 import org.apache.hc.client5.http.classic.methods.HttpGet
 import org.apache.hc.core5.net.URIBuilder
 
+import java.util.concurrent.Callable
 import java.util.regex.Pattern
 
 import static grails.async.Promises.task
@@ -52,7 +54,7 @@ import static java.util.Collections.emptyMap
  *   <li>`xhEntraClientId` - client ID (GUID) of the app registration.</li>
  * </ul>
  *
- * <p>Plus one of two credentials for the app registration, either:
+ * <p>Plus one of three credentials for the app registration:
  * <ul>
  *   <li>`xhEntraClientPfx` (+ `xhEntraClientPfxPassword`) - a base64-encoded PKCS#12 (.pfx)
  *       bundle holding the certificate uploaded to the app registration, its chain (if any),
@@ -60,8 +62,11 @@ import static java.util.Collections.emptyMap
  *       {@link EntraClientCredentials}.</li>
  *   <li>`xhEntraClientSecret` - a client secret. Simpler to provision, but Microsoft
  *       recommends against secrets for production use.</li>
+ *   <li>A client assertion - a JWT from an external identity provider that the app registration
+ *       trusts (workload identity federation, e.g. SPIFFE/SPIRE). Supplied in code rather than
+ *       config - see {@link #setClientAssertionProvider}.</li>
  * </ul>
- * When both are configured, the certificate is used.
+ * A client assertion provider takes precedence over a certificate, and a certificate over a secret.
  *
  * <p>The tenant ID and client ID are standalone configs so that other server-side subsystems
  * can share them. Deployments can also override them per environment via instance configs /
@@ -104,21 +109,42 @@ class EntraIdService extends BaseService implements DirectoryService {
 
     private IConfidentialClientApplication _msalClient
     private EntraClientCredentials _credentials
+    private Callable<String> _clientAssertionProvider
     private JSONClient _jsonClient
 
     void init() {
-        // Warm the Graph token eagerly so config/credential problems surface in the log at
-        // startup, rather than on the first role-resolution refresh. Failure here does not
-        // block startup - queries will retry token acquisition on demand.
-        if (enabled) {
-            try {
-                acquireAccessToken()
-                logInfo('Acquired Microsoft Graph access token', [tenantId: tenantId, authMode: credentials.authMode])
-            } catch (Exception e) {
-                logError('Failed to acquire Microsoft Graph access token on startup', e)
-            }
-        }
+        if (enabled) warmAccessToken()
         super.init()
+    }
+
+    /**
+     * Authenticate with client assertions - JWTs issued to this app by an external identity
+     * provider that its Entra ID app registration trusts via a federated credential. This is
+     * Microsoft's "workload identity federation", as used with SPIFFE/SPIRE. MSAL exchanges each
+     * assertion for a Graph access token at the Entra ID token endpoint - the assertion itself is
+     * never sent to Graph.
+     *
+     * <p>A registered provider takes precedence over a configured certificate or client secret, so
+     * register it only in environments where its token source is available.
+     *
+     * <p>Hoist services initialize before app services, so this service starts without a provider
+     * and acquires its first token when this method is called. An app that resolves directory
+     * groups for roles must call this method before its `RoleService` initializes. Otherwise,
+     * roles based on those groups can be missing until the next role refresh.
+     *
+     * @param provider returns a non-expired JWT, with the audience that the federated credential
+     *      expects (typically `api://AzureADTokenExchange`). MSAL calls it each time it requests a
+     *      new access token, on its own worker thread. It must be thread-safe and must not depend
+     *      on the current user or request. Pass null to revert to the configured credential.
+     */
+    void setClientAssertionProvider(Callable<String> provider) {
+        synchronized (this) {
+            _clientAssertionProvider = provider
+            _msalClient = null
+            _credentials = null
+        }
+        // Outside the lock, so that a slow token source does not block other callers.
+        if (enabled) warmAccessToken()
     }
 
     /**
@@ -500,6 +526,30 @@ class EntraIdService extends BaseService implements DirectoryService {
         }
     }
 
+    /**
+     * Acquire a Graph token eagerly, so that config and credential problems surface in the log
+     * right away and not on the first role-resolution refresh. A failure is logged and not thrown -
+     * queries will retry token acquisition on demand.
+     */
+    protected void warmAccessToken() {
+        if (!hasCredential()) {
+            logInfo('No Entra ID credential available yet', 'waiting for xhEntraClientPfx, xhEntraClientSecret, or a call to setClientAssertionProvider()')
+            return
+        }
+        try {
+            acquireAccessToken()
+            logInfo('Acquired Microsoft Graph access token', [tenantId: tenantId, authMode: credentials.authMode])
+        } catch (Exception e) {
+            logError('Failed to acquire Microsoft Graph access token', e)
+        }
+    }
+
+    private synchronized boolean hasCredential() {
+        _clientAssertionProvider ||
+            configService.getPwdIfSet('xhEntraClientPfx') ||
+            configService.getPwdIfSet('xhEntraClientSecret')
+    }
+
     private String acquireAccessToken() {
         // msal4j caches tokens in-memory and renews on demand - safe to call per-request.
         def params = ClientCredentialParameters.builder(GRAPH_SCOPES).build()
@@ -513,24 +563,30 @@ class EntraIdService extends BaseService implements DirectoryService {
             if (!tenantId || !clientId) {
                 throw new RuntimeException('EntraIdService enabled but tenant/client not configured - check xhEntraTenantId and xhEntraClientId app configs.')
             }
-            _msalClient = ConfidentialClientApplication
-                .builder(clientId, credentials.credential)
-                .authority("https://login.microsoftonline.com/${tenantId}")
-                .build()
+            _msalClient = createMsalClient(tenantId, clientId, credentials.credential)
         }
         return _msalClient
     }
 
+    /** Build the MSAL client - extracted so that tests can supply a stub HTTP client. */
+    protected IConfidentialClientApplication createMsalClient(String tenantId, String clientId, IClientCredential credential) {
+        ConfidentialClientApplication
+            .builder(clientId, credential)
+            .authority("https://login.microsoftonline.com/${tenantId}")
+            .build()
+    }
+
     /**
-     * Credential for the app registration - a certificate when one is configured, otherwise a
-     * client secret. Built once and held until {@link #clearCaches}, so the PKCS#12 bundle is
-     * parsed on first use rather than on every read of the admin stats below.
+     * Credential for the app registration - see {@link EntraClientCredentials} for precedence.
+     * Built once and held until {@link #clearCaches} or a new provider is registered, so the
+     * PKCS#12 bundle is parsed on first use rather than on every read of the admin stats below.
      */
     private synchronized EntraClientCredentials getCredentials() {
         _credentials ?= EntraClientCredentials.create(
             configService.getPwdIfSet('xhEntraClientPfx'),
             configService.getPwdIfSet('xhEntraClientPfxPassword'),
-            configService.getPwdIfSet('xhEntraClientSecret')
+            configService.getPwdIfSet('xhEntraClientSecret'),
+            _clientAssertionProvider
         )
     }
 
