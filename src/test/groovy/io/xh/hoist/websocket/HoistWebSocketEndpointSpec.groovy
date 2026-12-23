@@ -228,6 +228,16 @@ class HoistWebSocketEndpointSpec extends HoistSpec {
         endpoint.handler.events.isEmpty()
     }
 
+    def 'a handshake from an origin outside the CORS origins is refused'() {
+        given:
+        start(allowedOrigins: ['https://good.example.com'], allowedOriginPatterns: ['https://*.example.org'])
+
+        expect:
+        refusal(headers: [Origin: 'https://bad.example.com']) == 403
+        connect(headers: [Origin: 'https://good.example.com'])
+        connect(headers: [Origin: 'https://any.example.org'])
+    }
+
     def 'the endpoint path is registered as a handshake path for HoistInterceptor'() {
         when:
         start()
@@ -374,13 +384,15 @@ class HoistWebSocketEndpointSpec extends HoistSpec {
     //-------------------
     // Implementation
     //-------------------
-    private void start() {
+    private void start(Map corsConfig = [:]) {
+        def cors = new GrailsCorsConfiguration()
+        corsConfig.each { k, v -> cors[k] = v }
         def ctx = new AnnotationConfigWebApplicationContext()
         ctx.register(HoistWebSocketConfigurer)
         ctx.addBeanFactoryPostProcessor {
             it.registerSingleton('authenticationService', authService)
             it.registerSingleton('testEndpoint', endpoint)
-            it.registerSingleton('grailsCorsConfiguration', new GrailsCorsConfiguration())
+            it.registerSingleton('grailsCorsConfiguration', cors)
         }
         def dispatcher = new ServletRegistrationBean(new DispatcherServlet(ctx), '/'),
             filter = new FilterRegistrationBean(new HoistFilter())
