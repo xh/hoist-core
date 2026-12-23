@@ -150,7 +150,7 @@
             "mcpCategory": "package",
             "viewerCategory": "infrastructure",
             "description": "Cluster-aware server push to connected clients.",
-            "keywords": ["WebSocketService", "HoistWebSocketHandler", "HoistWebSocketChannel", "channel"]
+            "keywords": ["WebSocketService", "HoistWebSocketHandler", "HoistWebSocketChannel", "HoistWebSocketEndpoint", "channel"]
         },
         {
             "id": "docs/http-client.md",

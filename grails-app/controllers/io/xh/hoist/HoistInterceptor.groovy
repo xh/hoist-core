@@ -93,9 +93,11 @@ class HoistInterceptor implements LogSupport {
     // Implementation
     //------------------------
     private boolean isWebSocketHandshake(HttpServletRequest req) {
-        def upgradeHeader = req?.getHeader('upgrade'),
-            uri = req?.requestURI
-        upgradeHeader == 'websocket' && uri?.endsWith(HoistWebSocketConfigurer.WEBSOCKET_PATH)
+        def uri = req?.requestURI
+        'websocket'.equalsIgnoreCase(req?.getHeader('upgrade')) && uri && (
+            uri.endsWith(HoistWebSocketConfigurer.WEBSOCKET_PATH) ||
+            HoistWebSocketConfigurer.endpointPaths.contains(uri.substring(req.contextPath?.length() ?: 0))
+        )
     }
 
     private boolean isActuator(HttpServletRequest req) {

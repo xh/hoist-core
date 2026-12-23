@@ -62,7 +62,7 @@ cache, which the framework installs at each thread entry point:
 
 - `HoistFilter` - at HTTP request entry, from the session.
 - `HoistWebSocketHandler` - on WebSocket lifecycle callbacks, from handshake-captured
-  attributes.
+  attributes. `HoistWebSocketEndpointHandler` does the same for app endpoints.
 - `HoistPromiseFactory` - propagates the caller's identity into Grails `task {}` workers.
 - `ClusterTask` - propagates identity across cluster boundaries for remote service calls.
 
