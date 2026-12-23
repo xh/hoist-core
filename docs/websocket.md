@@ -230,9 +230,9 @@ service's `init()`. To negotiate a subprotocol, implement Spring's `SubProtocolC
 handler.
 
 `AuthenticationService` authenticates each handshake as it does any other request, and can refuse it
-before the upgrade. It uses the session, `completeAuthentication()`, or
-`authenticateStatelessRequest()` for a
-[stateless request](./authentication.md#stateless-requests). A handshake that ends with no
+before the upgrade. To serve [stateless requests](./authentication.md#stateless-requests), mark the
+endpoint's class with `@Stateless`. It then accepts only stateless handshakes, and an endpoint
+without the annotation refuses them, both with a 401. A handshake that ends with no
 user, such as one to a whitelisted path, is refused with a 401. A browser cannot set an
 `Authorization` header on a WebSocket. A client that authenticates by token can send it as a second
 subprotocol instead, which keeps it out of URLs:

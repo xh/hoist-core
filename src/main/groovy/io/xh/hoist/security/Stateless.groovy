@@ -10,13 +10,14 @@ package io.xh.hoist.security
 import java.lang.annotation.*
 
 /**
- * Controller or action annotation for endpoints that serve stateless requests, as authenticated by
+ * Annotation for a controller, action or {@link io.xh.hoist.websocket.HoistWebSocketEndpoint} class
+ * that serves stateless requests, as authenticated by
  * {@link BaseAuthenticationService#authenticateStatelessRequest}. Required in both directions: an
  * endpoint with it refuses (401) any other request, on any route, and an endpoint without it
  * refuses a stateless request.
  *
- * On a controller, applies to all of its actions. Use in addition to an access annotation such as
- * {@link AccessAll}, which is still required.
+ * On a controller, applies to all of its actions, which still require an access annotation such as
+ * {@link AccessAll}.
  */
 @Inherited
 @Target([ElementType.TYPE, ElementType.METHOD])

@@ -224,9 +224,9 @@ Mark each controller or action that serves stateless requests with `@Stateless`,
 access annotation. A stateless request reaches only these endpoints, on any route, and they accept
 no other request. Either refusal returns a 401.
 
-[App WebSocket endpoints](./websocket.md#app-websocket-endpoints) are an exception. They have no
-annotations, so a stateless request can open any of them. To limit this, refuse the handshake in
-`authenticateStatelessRequest()`.
+The same rule applies to the handshake of an
+[app WebSocket endpoint](./websocket.md#app-websocket-endpoints). Put `@Stateless` on its class.
+Hoist's own `/xhWebSocket` refuses stateless requests.
 
 ```groovy
 @Stateless
