@@ -8,9 +8,12 @@ package io.xh.hoist.entra
 
 import com.microsoft.aad.msal4j.ClientCredentialParameters
 import com.microsoft.aad.msal4j.ConfidentialClientApplication
+import com.microsoft.aad.msal4j.IClientCredential
 import com.microsoft.aad.msal4j.IConfidentialClientApplication
 import grails.async.Promise
 import groovy.transform.CompileStatic
+import groovy.transform.NamedParam
+import groovy.transform.NamedVariant
 import io.xh.hoist.BaseService
 import io.xh.hoist.cache.Cache
 import io.xh.hoist.config.ConfigService
@@ -21,11 +24,16 @@ import io.xh.hoist.util.ErrorOr
 import org.apache.hc.client5.http.classic.methods.HttpGet
 import org.apache.hc.core5.net.URIBuilder
 
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeoutException
 import java.util.regex.Pattern
 
 import static grails.async.Promises.task
 import static io.xh.hoist.util.DateTimeUtils.SECONDS
 import static java.util.Collections.emptyMap
+import static java.util.concurrent.TimeUnit.MILLISECONDS
 
 /**
  * Service to query a Microsoft Entra ID tenant for users, groups, and group memberships via the
@@ -52,7 +60,7 @@ import static java.util.Collections.emptyMap
  *   <li>`xhEntraClientId` - client ID (GUID) of the app registration.</li>
  * </ul>
  *
- * <p>Plus one of two credentials for the app registration, either:
+ * <p>Plus one of three credentials for the app registration:
  * <ul>
  *   <li>`xhEntraClientPfx` (+ `xhEntraClientPfxPassword`) - a base64-encoded PKCS#12 (.pfx)
  *       bundle holding the certificate uploaded to the app registration, its chain (if any),
@@ -60,8 +68,11 @@ import static java.util.Collections.emptyMap
  *       {@link EntraClientCredentials}.</li>
  *   <li>`xhEntraClientSecret` - a client secret. Simpler to provision, but Microsoft
  *       recommends against secrets for production use.</li>
+ *   <li>A client assertion - a JWT from an external identity provider that the app registration
+ *       trusts (workload identity federation, e.g. SPIFFE/SPIRE). Supplied in code rather than
+ *       config - see {@link #setClientAssertionProvider}.</li>
  * </ul>
- * When both are configured, the certificate is used.
+ * A client assertion provider takes precedence over a certificate, and a certificate over a secret.
  *
  * <p>The tenant ID and client ID are standalone configs so that other server-side subsystems
  * can share them. Deployments can also override them per environment via instance configs /
@@ -83,11 +94,10 @@ class EntraIdService extends BaseService implements DirectoryService {
         'xhEntraClientPfx', 'xhEntraClientPfxPassword'
     ]
 
-    static final String GRAPH_BASE_URL = 'https://graph.microsoft.com/v1.0'
-
-    private static final Set<String> GRAPH_SCOPES = ['https://graph.microsoft.com/.default'] as Set
     private static final Pattern GUID_PATTERN =
         Pattern.compile(/(?i)^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/)
+    private static final Map<String, String> ADVANCED_QUERY_HEADERS = ['ConsistencyLevel': 'eventual']
+    private static final int MAX_PAGE_SIZE = 999
     private static final int MAX_RETRIES = 2
     private static final long RETRY_DELAY_MS = 2000
 
@@ -104,21 +114,46 @@ class EntraIdService extends BaseService implements DirectoryService {
 
     private IConfidentialClientApplication _msalClient
     private EntraClientCredentials _credentials
+    private Callable<String> _clientAssertionProvider
+
+    // MSAL runs on the JVM common pool by default, which hung token requests would exhaust.
+    private final ExecutorService msalExecutor = Executors.newVirtualThreadPerTaskExecutor()
     private JSONClient _jsonClient
 
     void init() {
-        // Warm the Graph token eagerly so config/credential problems surface in the log at
-        // startup, rather than on the first role-resolution refresh. Failure here does not
-        // block startup - queries will retry token acquisition on demand.
-        if (enabled) {
-            try {
-                acquireAccessToken()
-                logInfo('Acquired Microsoft Graph access token', [tenantId: tenantId, authMode: credentials.authMode])
-            } catch (Exception e) {
-                logError('Failed to acquire Microsoft Graph access token on startup', e)
-            }
-        }
+        if (enabled) warmAccessToken()
         super.init()
+    }
+
+    /**
+     * Authenticate with client assertions - JWTs issued to this app by an external identity
+     * provider that its Entra ID app registration trusts via a federated credential. This is
+     * Microsoft's "workload identity federation", as used with SPIFFE/SPIRE. MSAL exchanges each
+     * assertion for a Graph access token at the Entra ID token endpoint - the assertion itself is
+     * never sent to Graph.
+     *
+     * <p>A registered provider takes precedence over a configured certificate or client secret, so
+     * register it only in environments where its token source is available.
+     *
+     * <p>Hoist services initialize before app services, so this service starts without a provider
+     * and acquires its first token when this method is called. An app that resolves directory
+     * groups for roles must call this method before its `RoleService` initializes. Otherwise,
+     * roles based on those groups can be missing until the next role refresh.
+     *
+     * @param provider returns a non-expired JWT, with the audience that the federated credential
+     *      expects (typically `api://AzureADTokenExchange`). MSAL calls it each time it requests a
+     *      new access token, on a background thread. It must be thread-safe, return promptly, and
+     *      not depend on the current user or request. Pass null to revert to the configured
+     *      credential.
+     */
+    void setClientAssertionProvider(Callable<String> provider) {
+        synchronized (this) {
+            _clientAssertionProvider = provider
+            _msalClient = null
+            _credentials = null
+        }
+        // Outside the lock, so that a slow token source does not block other callers.
+        if (enabled) warmAccessToken()
     }
 
     /**
@@ -184,9 +219,9 @@ class EntraIdService extends BaseService implements DirectoryService {
      * lookups from identifiers other than the object ID / UPN - e.g. from a sAMAccountName or
      * SID (`onPremisesSamAccountName` / `onPremisesSecurityIdentifier`).
      *
-     * @param field Graph user field to match - must be one of `EntraUser.queryKeys`. Boolean
-     *      fields (e.g. `accountEnabled`) are not supported - this identifier-lookup API does
-     *      not support tenant-wide sweeps on a flag.
+     * @param field Graph user field to match - must be one of `EntraUser.queryKeys`. Flags and
+     *      broad categories (e.g. `accountEnabled`, `userType`) are not supported - this
+     *      identifier-lookup API does not support tenant-wide sweeps.
      * @param value value to match exactly (OData `eq`).
      */
     List<EntraUser> findUsers(String field, String value) {
@@ -199,20 +234,7 @@ class EntraIdService extends BaseService implements DirectoryService {
             def cached = queryCache.get(key)
             if (cached != null) return cached as List<EntraUser>
 
-            // Filters on onPremises* fields are "advanced queries" - as with $search in
-            // findGroups, they require the ConsistencyLevel header and $count param.
-            // OData string literals escape embedded single quotes by doubling them.
-            String escaped = value.replace("'", "''")
-            List<Map> raw = graphGetList(
-                '/users',
-                [
-                    '$select': EntraUser.keys.join(','),
-                    '$filter': "$field eq '$escaped'".toString(),
-                    '$count' : 'true'
-                ],
-                ['ConsistencyLevel': 'eventual']
-            )
-            def ret = raw.collect { EntraUser.create(it) }
+            def ret = graphFindExact('/users', EntraUser.keys, field, value).collect { EntraUser.create(it) }
             queryCache.put(key, ret)
             // Also seed the per-user entries, so a reverse lookup warms the forward cache.
             ret.each { cacheUser(it) }
@@ -238,6 +260,51 @@ class EntraIdService extends BaseService implements DirectoryService {
             throw new RuntimeException("Found ${matches.size()} users with $field = '$value' - refusing to resolve an ambiguous identity.")
         }
         matches ? matches.first() : null
+    }
+
+    /**
+     * Search for users by partial name, e.g. for a people picker. Returns users with a display
+     * name, mail or userPrincipalName that matches the given term.
+     *
+     * <p>Display names match by word prefix, so 'smi' and 'john smi' both match 'John Smith'.
+     * Mail and userPrincipalName match from their start only. Graph does not support mid-word
+     * (contains) matching. Results are not cached.
+     *
+     * @param namePart partial name or address. Returns no users if blank.
+     * @param maxResults max users to return, at least 1. Graph decides which users to return if
+     *      more match.
+     * @param enabledOnly true to exclude users with a disabled account.
+     * @param filter OData `$filter` expression that users must also match, e.g.
+     *      `userType eq 'Member' and mail ne null`. Graph applies it before the `maxResults` cap.
+     *      Runs as an advanced query, so it can use operators that require one, such as `ne` and
+     *      `endsWith`. Passed to Graph as is - double any single quotes within string values, and
+     *      do not build it from unescaped user input.
+     */
+    @NamedVariant
+    List<EntraUser> searchUsers(
+        String namePart,
+        @NamedParam int maxResults = 25,
+        @NamedParam boolean enabledOnly = false,
+        @NamedParam String filter = null
+    ) {
+        withDebug(["Searching users", [namePart: namePart, maxResults: maxResults, enabledOnly: enabledOnly, filter: filter]]) {
+            ensureEnabled()
+            if (maxResults < 1) throw new RuntimeException("Invalid maxResults '$maxResults' for searchUsers - must be at least 1")
+            if (!namePart?.trim()) return [] as List<EntraUser>
+
+            def params = [
+                '$select': EntraUser.keys.join(','),
+                '$search': searchClause(['displayName', 'mail', 'userPrincipalName'], namePart),
+                '$top'   : Math.min(maxResults, MAX_PAGE_SIZE).toString(),
+                '$count' : 'true'
+            ]
+            // Parenthesized, so that an `or` in the caller's filter cannot bypass enabledOnly.
+            List<String> clauses = []
+            if (enabledOnly) clauses << 'accountEnabled eq true'
+            if (filter?.trim()) clauses << "($filter)".toString()
+            if (clauses) params['$filter'] = clauses.join(' and ')
+            graphGetList('/users', params, ADVANCED_QUERY_HEADERS, maxResults).collect { EntraUser.create(it) }
+        }
     }
 
     //------------------------
@@ -300,19 +367,63 @@ class EntraIdService extends BaseService implements DirectoryService {
             ensureEnabled()
             // $search is an "advanced query" - requires the ConsistencyLevel header, and reads
             // an eventually-consistent index, so a just-created group may lag briefly.
-            // Embedded double quotes and backslashes escape with a backslash.
-            String escaped = namePart.replace('\\', '\\\\').replace('"', '\\"')
             List<Map> raw = graphGetList(
                 '/groups',
                 [
                     '$select': EntraGroup.keys.join(','),
-                    '$search': "\"displayName:$escaped\"".toString(),
+                    '$search': searchClause(['displayName'], namePart),
                     '$count' : 'true'
                 ],
-                ['ConsistencyLevel': 'eventual']
+                ADVANCED_QUERY_HEADERS
             )
             raw.collect { EntraGroup.create(it) }
         }
+    }
+
+    /**
+     * Find groups with the given field exactly equal to the given value. Use to map an on-prem AD
+     * group to its Entra object ID, from its SID or sAMAccountName. To search by partial name, use
+     * {@link #findGroups}.
+     *
+     * <p>A sAMAccountName is unique only within its AD domain. If the tenant syncs more than one
+     * domain, prefer the SID, or check `onPremisesNetBiosName` on the returned groups.
+     *
+     * @param field Graph group field to match - must be one of `EntraGroup.queryKeys`.
+     * @param value value to match exactly (OData `eq`).
+     */
+    List<EntraGroup> findGroupsByField(String field, String value) {
+        withDebug(["Finding groups", [field: field, value: value]]) {
+            ensureEnabled()
+            if (!(field in EntraGroup.queryKeys)) {
+                throw new RuntimeException("Invalid EntraGroup field '$field' for findGroupsByField - must be one of ${EntraGroup.queryKeys}")
+            }
+            String key = "groupsBy|$field|$value"
+            def cached = queryCache.get(key)
+            if (cached != null) return cached as List<EntraGroup>
+
+            def ret = graphFindExact('/groups', EntraGroup.keys, field, value).collect { EntraGroup.create(it) }
+            queryCache.put(key, ret)
+            // Also seed the per-group entries, as findUsers does for users.
+            ret.each { queryCache.put("group|${it.id}".toString(), it) }
+            return ret
+        }
+    }
+
+    /**
+     * Find the single group with the given field exactly equal to the given value.
+     *
+     * <p>Returns null when no group matches. Throws when multiple groups match, rather than
+     * silently pick one - see {@link #findUser}.
+     *
+     * @param field Graph group field to match - see {@link #findGroupsByField}.
+     * @param value value to match exactly (OData `eq`).
+     */
+    EntraGroup findGroupByField(String field, String value) {
+        List<EntraGroup> matches = findGroupsByField(field, value)
+        if (matches.size() > 1) {
+            throw new RuntimeException("Found ${matches.size()} groups with $field = '$value' - refusing to resolve an ambiguous group.")
+        }
+        matches ? matches.first() : null
     }
 
     //------------------------
@@ -342,7 +453,8 @@ class EntraIdService extends BaseService implements DirectoryService {
     Map<String, ErrorOr<Map>> describeDirectoryGroups(Set<String> groups) {
         ensureEnabled()
         lookupGroups(groups, false).collectEntries { id, group ->
-            [id, group ? ErrorOr.of(group.formatForJSON()) : ErrorOr.error('Directory Group not found')]
+            if (group) return [id, ErrorOr.of(group.formatForJSON())]
+            [id, ErrorOr.error(isValidGroupId(id) ? 'Directory Group not found' : invalidGroupIdMessage(id))]
         } as Map<String, ErrorOr<Map>>
     }
 
@@ -373,7 +485,7 @@ class EntraIdService extends BaseService implements DirectoryService {
 
         // Reload eagerly, as init() does at startup - keeps the stats above populated and
         // surfaces a bad credential now rather than on the next query.
-        if (enabled) getCredentials()
+        if (enabled) task { warmAccessToken() }
     }
 
     //------------------------
@@ -413,8 +525,8 @@ class EntraIdService extends BaseService implements DirectoryService {
             // an eventually-consistent index - very recent membership changes may lag briefly.
             def raw = graphGetList(
                 "/groups/$id/transitiveMembers/microsoft.graph.user",
-                ['$select': EntraUser.keys.join(','), '$top': '999', '$count': 'true'],
-                ['ConsistencyLevel': 'eventual']
+                ['$select': EntraUser.keys.join(','), '$top': MAX_PAGE_SIZE.toString(), '$count': 'true'],
+                ADVANCED_QUERY_HEADERS
             )
             def ret = raw.collect { EntraUser.create(it) }
             queryCache.put(key, ret)
@@ -432,6 +544,10 @@ class EntraIdService extends BaseService implements DirectoryService {
      * not exist or (in non-strict mode) when the lookup fails.
      */
     private ErrorOr<Set<String>> loadUsersForGroupInternal(String id, String userAttr, boolean stripDomain, boolean strictMode) {
+        // A bad ID stored on a role is a problem with that group only, so never throw for it. An
+        // exception in strict mode would block the refresh of all other groups.
+        if (!isValidGroupId(id)) return ErrorOr.error(invalidGroupIdMessage(id))
+
         try {
             List<EntraUser> members = lookupGroupMembersInternal(id, true)
             Set<String> usernames = members.collect { it.getUsername(userAttr, stripDomain) } as Set
@@ -458,21 +574,73 @@ class EntraIdService extends BaseService implements DirectoryService {
         }
     }
 
-    /** GET a Graph collection, following `@odata.nextLink` paging until exhausted. */
-    private List<Map> graphGetList(String path, Map<String, String> params, Map<String, String> headers = [:]) {
+    /** GET all Graph objects with a field exactly equal to the given value. */
+    private List<Map> graphFindExact(String path, List<String> keys, String field, String value) {
+        // Filters on some fields, e.g. onPremisesSamAccountName, are "advanced queries" - as with
+        // $search, they require the ConsistencyLevel header and $count param.
+        // OData string literals escape embedded single quotes by doubling them.
+        String escaped = value.replace("'", "''")
+        graphGetList(
+            path,
+            [
+                '$select': keys.join(','),
+                '$filter': "$field eq '$escaped'".toString(),
+                '$count' : 'true'
+            ],
+            ADVANCED_QUERY_HEADERS
+        )
+    }
+
+    /** Graph `$search` expression that matches the term in any of the given fields. */
+    private static String searchClause(List<String> fields, String term) {
+        // Embedded double quotes and backslashes escape with a backslash.
+        String escaped = term.replace('\\', '\\\\').replace('"', '\\"')
+        fields.collect { "\"$it:$escaped\"" }.join(' OR ')
+    }
+
+    /** GET a Graph collection, following `@odata.nextLink` paging until exhausted or at the limit. */
+    private List<Map> graphGetList(
+        String path,
+        Map<String, String> params,
+        Map<String, String> headers = [:],
+        int limit = Integer.MAX_VALUE
+    ) {
         List<Map> ret = []
         String url = buildUrl(path, params)
-        while (url) {
+        while (url && ret.size() < limit) {
             Map page = executeGraphGet(url, headers)
             def value = page.value
             if (value instanceof List) ret.addAll(value as List<Map>)
             url = page['@odata.nextLink']
+            if (url && !isSameOrigin(config.graphBaseUrl, url)) {
+                throw new RuntimeException("Refused a Graph paging link to '${URI.create(url).host}' - it does not match the scheme, host and port of xhEntraIdConfig.graphBaseUrl. A gateway in front of Graph must rewrite '@odata.nextLink' URLs.")
+            }
         }
-        return ret
+        // Guarded, as take() allocates for the full limit up front.
+        return ret.size() > limit ? ret.take(limit) : ret
+    }
+
+    /** True if both URLs are absolute, with the same scheme, host, and (explicit or default) port. */
+    protected static boolean isSameOrigin(String a, String b) {
+        String originA = getOrigin(a)
+        return originA && originA == getOrigin(b)
+    }
+
+    /** Normalized `scheme://host:port` of an absolute http(s) URL, or null if not one. */
+    private static String getOrigin(String url) {
+        def uri = URI.create(url)
+        String scheme = uri.scheme?.toLowerCase()
+        if (!uri.host || !(scheme in ['http', 'https'])) return null
+        int port = uri.port != -1 ? uri.port : (scheme == 'https' ? 443 : 80)
+        return "$scheme://${uri.host.toLowerCase()}:$port"
+    }
+
+    private static String trimSlash(String url) {
+        url.endsWith('/') ? url[0..-2] : url
     }
 
     private String buildUrl(String path, Map<String, String> params) {
-        def builder = new URIBuilder(GRAPH_BASE_URL + path)
+        def builder = new URIBuilder(trimSlash(config.graphBaseUrl) + path)
         params.each { k, v -> builder.addParameter(k, v) }
         builder.build().toString()
     }
@@ -500,10 +668,46 @@ class EntraIdService extends BaseService implements DirectoryService {
         }
     }
 
+    /**
+     * Acquire a Graph token eagerly, so that config and credential problems surface in the log
+     * right away and not on the first role-resolution refresh. A failure is logged and not thrown -
+     * queries will retry token acquisition on demand.
+     */
+    protected void warmAccessToken() {
+        try {
+            if (!hasCredential()) {
+                logInfo('No Entra ID credential available yet', 'waiting for xhEntraClientPfx, xhEntraClientSecret, or a call to setClientAssertionProvider()')
+                return
+            }
+            acquireAccessToken()
+            logInfo('Acquired Microsoft Graph access token', [tenantId: tenantId, authMode: credentials.authMode])
+        } catch (Exception e) {
+            logError('Failed to acquire Microsoft Graph access token', e)
+        }
+    }
+
+    private synchronized boolean hasCredential() {
+        _clientAssertionProvider ||
+            configService.getPwdIfSet('xhEntraClientPfx') ||
+            configService.getPwdIfSet('xhEntraClientSecret')
+    }
+
     private String acquireAccessToken() {
         // msal4j caches tokens in-memory and renews on demand - safe to call per-request.
-        def params = ClientCredentialParameters.builder(GRAPH_SCOPES).build()
-        msalClient.acquireToken(params).get().accessToken()
+        def params = ClientCredentialParameters.builder([config.graphScope] as Set<String>).build()
+        try {
+            return msalClient.acquireToken(params).get(tokenTimeoutMs, MILLISECONDS).accessToken()
+        } catch (TimeoutException e) {
+            throw new RuntimeException("Timed out after ${tokenTimeoutMs}ms waiting for a Microsoft Graph access token", e)
+        }
+    }
+
+    /**
+     * Max time to wait for an access token, including any call to a client assertion provider.
+     * Shorter than the 30 second limit on service init, so a timeout there is logged by this service.
+     */
+    protected long getTokenTimeoutMs() {
+        20 * SECONDS
     }
 
     private synchronized IConfidentialClientApplication getMsalClient() {
@@ -513,24 +717,34 @@ class EntraIdService extends BaseService implements DirectoryService {
             if (!tenantId || !clientId) {
                 throw new RuntimeException('EntraIdService enabled but tenant/client not configured - check xhEntraTenantId and xhEntraClientId app configs.')
             }
-            _msalClient = ConfidentialClientApplication
-                .builder(clientId, credentials.credential)
-                .authority("https://login.microsoftonline.com/${tenantId}")
-                .build()
+            _msalClient = createMsalClientBuilder("${trimSlash(config.loginBaseUrl)}/${tenantId}", clientId, credentials.credential).build()
         }
         return _msalClient
     }
 
+    /** Configure the MSAL client - extracted so that tests can supply a stub HTTP client. */
+    protected ConfidentialClientApplication.Builder createMsalClientBuilder(String authority, String clientId, IClientCredential credential) {
+        // Zero is unlimited for MSAL, which rejects null and negative values.
+        int timeoutMs = Math.max(0L, config.timeoutMs ?: 0L).intValue()
+        ConfidentialClientApplication
+            .builder(clientId, credential)
+            .authority(authority)
+            .executorService(msalExecutor)
+            .connectTimeoutForDefaultHttpClient(timeoutMs)
+            .readTimeoutForDefaultHttpClient(timeoutMs)
+    }
+
     /**
-     * Credential for the app registration - a certificate when one is configured, otherwise a
-     * client secret. Built once and held until {@link #clearCaches}, so the PKCS#12 bundle is
-     * parsed on first use rather than on every read of the admin stats below.
+     * Credential for the app registration - see {@link EntraClientCredentials} for precedence.
+     * Built once and held until {@link #clearCaches} or a new provider is registered, so the
+     * PKCS#12 bundle is parsed on first use rather than on every read of the admin stats below.
      */
     private synchronized EntraClientCredentials getCredentials() {
         _credentials ?= EntraClientCredentials.create(
             configService.getPwdIfSet('xhEntraClientPfx'),
             configService.getPwdIfSet('xhEntraClientPfxPassword'),
-            configService.getPwdIfSet('xhEntraClientSecret')
+            configService.getPwdIfSet('xhEntraClientSecret'),
+            _clientAssertionProvider
         )
     }
 
@@ -573,9 +787,15 @@ class EntraIdService extends BaseService implements DirectoryService {
     }
 
     private void validateGroupId(String id) {
-        if (!id || !GUID_PATTERN.matcher(id).matches()) {
-            throw new RuntimeException("Invalid Entra ID group identifier '$id' - expected the group's object ID (GUID).")
-        }
+        if (!isValidGroupId(id)) throw new RuntimeException(invalidGroupIdMessage(id))
+    }
+
+    private static boolean isValidGroupId(String id) {
+        id && GUID_PATTERN.matcher(id).matches()
+    }
+
+    private static String invalidGroupIdMessage(String id) {
+        "Invalid Entra ID group identifier '$id' - expected the group's object ID (GUID)."
     }
 
     private boolean isNotFound(Exception e) {

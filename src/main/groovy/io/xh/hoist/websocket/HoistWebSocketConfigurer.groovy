@@ -6,6 +6,8 @@
  */
 package io.xh.hoist.websocket
 
+import grails.web.mapping.cors.GrailsCorsConfiguration
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
 import org.springframework.context.ApplicationContextAware
 import org.springframework.web.socket.config.annotation.EnableWebSocket
@@ -28,6 +30,9 @@ class HoistWebSocketConfigurer implements WebSocketConfigurer, ApplicationContex
     static final Set<String> endpointPaths = ConcurrentHashMap.newKeySet()
 
     ApplicationContext applicationContext
+
+    @Autowired
+    GrailsCorsConfiguration grailsCorsConfiguration
 
     @Override
     void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
@@ -52,7 +57,12 @@ class HoistWebSocketConfigurer implements WebSocketConfigurer, ApplicationContex
         endpointPaths << endpoint.path
     }
 
+    /**
+     * Origins allowed by the app's CORS config: `grails.cors.allowedOrigins` and
+     * `grails.cors.allowedOriginPatterns`. Per-path `grails.cors.mappings` are not applied.
+     */
     private List<String> getAllowedOriginPatterns() {
-        ['*']
+        def cors = grailsCorsConfiguration.grailsCorsMapping
+        (cors.allowedOrigins ?: []) + (cors.allowedOriginPatterns ?: []) ?: ['*']
     }
 }

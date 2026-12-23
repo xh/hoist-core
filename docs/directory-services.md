@@ -142,13 +142,17 @@ These soft-configs supply the connection:
 | `enabled` | `false` | Master switch |
 | `usernameAttribute` | `userPrincipalName` | Graph user field mapped to the Hoist username |
 | `stripUsernameDomain` | `false` | Strip the domain, so `jdoe@example.com` maps to `jdoe` |
-| `timeoutMs` | `10000` | Per-request timeout, applied to each page of a paged result |
+| `timeoutMs` | `10000` | Timeout for each Graph or login request, applied to each page of a paged result |
 | `cacheExpireSecs` | `300` | Query result cache duration |
+| `graphBaseUrl` | `https://graph.microsoft.com/v1.0` | Graph URL, including the API version |
+| `graphScope` | `https://graph.microsoft.com/.default` | OAuth scope requested for Graph access tokens |
+| `loginBaseUrl` | `https://login.microsoftonline.com` | Entra ID login service, without the tenant ID |
 
 - **`xhEntraTenantId`** (string) - tenant ID (GUID) of the Entra ID tenant.
 - **`xhEntraClientId`** (string) - client ID (GUID) of the app registration.
 
-Plus one of two credentials for the app registration:
+Plus one of three credentials for the app registration. A client assertion provider takes
+precedence over a certificate, and a certificate takes precedence over a client secret:
 
 - **`xhEntraClientPfx`** (pwd) + **`xhEntraClientPfxPassword`** (pwd) - a base64-encoded
   PKCS#12 (`.pfx`/`.p12`) bundle holding the certificate uploaded to the app registration,
@@ -160,6 +164,10 @@ Plus one of two credentials for the app registration:
   and Entra verifies the signature against the uploaded certificate.
 - **`xhEntraClientSecret`** (pwd) - a client secret. Simpler to provision, but a shared
   password sent with every token request. Not used when a certificate is configured.
+- **A client assertion** - a JWT from an external identity provider that the app registration
+  trusts, such as SPIFFE/SPIRE. The app supplies it in code, not in config. No secret or
+  certificate is stored. See
+  [Client assertions](#client-assertions-workload-identity-federation).
 
 #### Bundle requirements
 
@@ -215,6 +223,83 @@ the service's Admin Console stats against the registration's certificate list - 
 certificate's SHA-1 hash, so a match confirms the deployed bundle and the uploaded certificate
 are the same one.
 
+#### Client assertions (workload identity federation)
+
+Some deployments give each workload an identity from an external provider and do not issue client
+secrets or certificates. `EntraIdService` supports this through Microsoft's
+[workload identity federation](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation):
+
+1. Hoist asks MSAL for a Graph access token.
+2. If MSAL has no valid cached token, it calls the app's provider for a JWT.
+3. MSAL posts the JWT to the Entra token endpoint as the `client_assertion`.
+4. Entra validates the JWT against the app registration's federated credential, and returns an
+   ordinary Graph access token.
+
+The external JWT never goes to Microsoft Graph.
+
+Call `EntraIdService.setClientAssertionProvider()` to supply the JWT. Do this in `BootStrap`,
+before the app's other services initialize:
+
+```groovy
+if (workloadTokenService.enabled) {
+    workloadTokenService.initialize()
+    entraIdService.setClientAssertionProvider {
+        workloadTokenService.getToken('api://AzureADTokenExchange')
+    }
+}
+parallelInit(services)
+```
+
+- **Order matters.** `DefaultRoleService` resolves directory groups in its `init()`. If the provider
+  is not registered by then, roles based on directory groups can be missing until the next role
+  refresh.
+- **Initialize a plugin's token service by name.** Hoist initializes only its own services, and the
+  usual `BootStrap` filter selects only services in the app's own package.
+- **Register the provider only where its token source exists.** Other environments, such as local
+  development, can then use a certificate or client secret.
+
+The provider must return a non-expired JWT on every call. MSAL calls it on a background
+thread, so it must be thread-safe, return promptly, and not depend on the current user or request.
+Hoist waits up to 20 seconds for each access token, including the call to the provider.
+
+Entra must also trust the token. These requirements are outside Hoist:
+
+- The issuer signs tokens with **RS256**, the only algorithm that Microsoft
+  [documents as supported](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-considerations).
+  SPIRE uses ES256 by default - see Microsoft's
+  [SPIRE tutorial](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-spiffe-spire).
+- Entra can reach the issuer's OIDC discovery and key endpoints. The published signing keys include
+  `"use": "sig"`. For SPIRE, set `set_key_use = true` on its OIDC discovery provider.
+- The app registration has a **federated credential** that matches the token's `iss`, `sub` and
+  `aud` claims exactly. The recommended audience is `api://AzureADTokenExchange`.
+
+The Graph application permissions listed above are still required.
+
+#### Custom endpoints
+
+The default URLs suit the global Microsoft cloud. Change them in `xhEntraIdConfig` for two cases:
+
+- **A national cloud.** Set all three keys to the endpoints of that cloud. Microsoft lists them in
+  [national cloud deployments](https://learn.microsoft.com/en-us/graph/deployments).
+- **A gateway in front of Graph.** Set `graphBaseUrl` to a gateway that serves the same API, for
+  example one that filters results. Also set `graphScope` if the gateway requires a token for its
+  own app registration. Otherwise, it receives a normal Graph token.
+
+A gateway must rewrite the `@odata.nextLink` URLs in Graph responses to point to itself. Graph
+returns a large result in pages and links each page to the next with a full URL. A query fails if
+that link points to any origin other than that of `graphBaseUrl`. Without this check, later pages
+would bypass the gateway.
+
+The gateway must also pass through the `ConsistencyLevel` request header, which group member
+lookups and all find and search methods require. It must pass through Graph status codes too.
+
+> [!CAUTION]
+> A gateway must return a 404 only when Graph does. `EntraIdService` reads any 404 as "group not
+> found", so a gateway that returns a 404 for a routing problem removes the roles that users get
+> from directory groups. For its own failures, the gateway must return a different error status.
+
+#### Shared IDs and startup
+
 The tenant ID and client ID are standalone configs. Other server-side subsystems can share
 them, and deployments can override them per environment via instance configs / environment
 variables (e.g. `APP_MYAPP_XH_ENTRA_TENANT_ID`). See
@@ -225,7 +310,8 @@ whose clients need these values pre-auth (e.g. for OAuth login) should relay the
 
 The service acquires a Graph access token at startup when enabled, so credential problems
 appear in the log immediately. A failure there does not block startup - queries retry token
-acquisition on demand.
+acquisition on demand. If no credential is configured yet, the service logs a notice and gets
+its first token when the app registers a client assertion provider.
 
 ## Username Mapping
 
@@ -281,12 +367,23 @@ application use. Consult the Groovydoc for signatures - highlights:
 **`EntraIdService`**
 
 - `lookupUser(idOrUpn)` / `lookupUsers(idsOrUpns)` - accepts object IDs or userPrincipalNames.
-- `findUsers(field, value)` - exact-match lookup on any String-typed `EntraUser` field, for
+- `findUsers(field, value)` - exact-match lookup on a field in `EntraUser.queryKeys`, for
   reverse lookups from other identifiers (e.g. an on-prem SID or sAMAccountName). The
   `findUser` singular variant supports identity binding - it returns the one match or null,
   and throws rather than pick from an ambiguous multi-match.
+- `searchUsers(namePart, maxResults: 25, enabledOnly: false, filter: null)` - partial-name search
+  for people pickers, over display name, mail and userPrincipalName. Display names match by word
+  prefix. The other two fields match from their start only. Results are not cached. Pass an OData
+  `$filter` expression as `filter` to narrow the search before the `maxResults` cap applies, such
+  as `userType eq 'Member' and mail ne null`. It runs as an advanced query. Escape any user input
+  in it.
 - `lookupGroup(id)`, `lookupGroups(ids)`, `lookupGroupMembers(id | ids)` - lookups by group
   object ID. Graph resolves nested memberships server-side.
+- `findGroupsByField(field, value)` - exact-match lookup on a field in `EntraGroup.queryKeys`.
+  Use it to map an on-prem AD group to its Entra object ID, from its SID or sAMAccountName. The
+  `findGroupByField` singular variant returns the one match or null, and throws on a multi-match.
+  A sAMAccountName is unique only within its AD domain, so prefer the SID if the tenant syncs more
+  than one domain.
 - `findGroups(namePart)` - search groups by display name. Matching is tokenized - each word or
   separator-delimited segment of the name matches by prefix.
 - Results return as typed `EntraUser` / `EntraGroup` objects with a fixed set of Graph
@@ -324,6 +421,10 @@ moves from one provider to the other, existing directory group assignments will 
 The Admin Console flags them with per-group warnings. Re-enter the groups under the new
 provider's identifier form.
 
+Do this before you switch, because users lose the roles that they get from unresolved groups.
+A role can hold both identifier forms at once. An identifier that the active provider does not
+recognize does not affect other groups. Start with `HOIST_ADMIN`, so that admins keep access.
+
 ### Invalid `usernameAttribute`
 
 The attribute must be one of the fields whitelisted for username use
@@ -355,6 +456,16 @@ places, and the second is the confusing one:
   supports this key: sun.security.ec.ECPrivateKeyImpl`. This is an EC/ECDSA key. It loads
   cleanly and only fails when MSAL tries to sign the RS256 assertion, so the error points at the
   JCA provider rather than at the real problem. Re-issue the certificate with an RSA key.
+
+### Rejected client assertion (Entra ID)
+
+Entra rejects an assertion that does not match the app registration's federated credential. The
+error appears in the log when `EntraIdService` requests a token. Check these causes:
+
+- The `iss`, `sub` or `aud` claim differs from the federated credential. The match is exact and
+  case-sensitive.
+- The issuer does not sign with RS256, or its published keys omit `"use": "sig"`.
+- The federated credential is new. It takes time to propagate, so an early request can fail.
 
 ### Per-request directory lookups on the auth path
 
