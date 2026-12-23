@@ -228,7 +228,7 @@ class BootStrap implements LogSupport {
                 valueType: 'json',
                 typedClass: EntraIdConfig,
                 groupName: 'xh.io',
-                note: 'Configures `EntraIdService` for querying users and groups in Microsoft Entra ID via Microsoft Graph. Requires `xhEntraTenantId`, `xhEntraClientId`, and a credential: either `xhEntraClientPfx` (+ `xhEntraClientPfxPassword`) or `xhEntraClientSecret`.'
+                note: 'Configures `EntraIdService` for querying users and groups in Microsoft Entra ID via Microsoft Graph. Requires `xhEntraTenantId`, `xhEntraClientId`, and a credential: `xhEntraClientPfx` (+ `xhEntraClientPfxPassword`), `xhEntraClientSecret`, or a provider that the app registers with `EntraIdService.setClientAssertionProvider()`.'
             ),
             new ConfigSpec(
                 name: 'xhEntraTenantId',

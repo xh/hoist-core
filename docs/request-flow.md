@@ -148,7 +148,8 @@ before any controller action executes.
 The interceptor's `before()` method:
 
 1. **Skips WebSocket handshakes and actuator endpoints** — WebSocket requests are identified by
-   both the `upgrade: websocket` header and the configured WebSocket URI path. Neither is skipped
+   both the `upgrade: websocket` header and the path of `/xhWebSocket` or of an
+   [app endpoint](./websocket.md#app-websocket-endpoints). Neither is skipped
    if the request is mapped to a controller. These have their own security.
 2. **Resolves the controller action** — Looks up the `Method` object for the requested action. If
    the method doesn't exist, throws `NotFoundException` (404).

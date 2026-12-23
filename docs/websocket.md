@@ -40,6 +40,7 @@ need to know which instance holds a given channel.
 | `HoistWebSocketChannel` | `src/main/groovy/io/xh/hoist/websocket/` | Managed channel wrapper — thread safety, user lookup, connection metadata |
 | `HoistWebSocketHandler` | `src/main/groovy/io/xh/hoist/websocket/` | Spring `TextWebSocketHandler` — relays connection events to `WebSocketService` |
 | `HoistWebSocketConfigurer` | `src/main/groovy/io/xh/hoist/websocket/` | Spring `@EnableWebSocket` configurer — registers handler at `/xhWebSocket` |
+| `HoistWebSocketEndpoint` | `src/main/groovy/io/xh/hoist/websocket/` | Interface for an app's own WebSocket endpoint |
 | `WebSocketAdminController` | `grails-app/controllers/io/xh/hoist/admin/cluster/` | Admin endpoint — list channels and push test messages (cluster-routed) |
 | `ClientAdminController` | `grails-app/controllers/io/xh/hoist/admin/` | Legacy admin endpoint — list all clients and push messages |
 | `ApplicationConfig` | `src/main/groovy/io/xh/hoist/configuration/` | Default Grails config — sets `hoist.enableWebSockets = true` |
@@ -188,6 +189,87 @@ copies HTTP session attributes (including authentication context) into the WebSo
 via `HttpSessionHandshakeInterceptor`. This bean is conditionally registered only when
 `hoist.enableWebSockets` is `true`.
 
+## App WebSocket Endpoints
+
+Use `/xhWebSocket` and `WebSocketService` to push updates to the app's own Hoist client. You get:
+
+- reconnects and heartbeats in the Hoist client
+- sends across the cluster, with `pushToChannel()` and `pushToAllChannels()`
+- tracking in the Admin Console
+
+Register a `HoistWebSocketEndpoint` when one of these applies:
+
+- The client is not a Hoist client, such as another service or a script.
+- The client needs its own protocol, binary messages, or frequent messages to the server.
+- Messages are too large for the send limits in `xhWebSocketConfig`, such as a snapshot of several MB.
+
+An endpoint has none of the features above. The app writes its own client and handles reconnects,
+idle sockets, and sends between instances. `WebSocketService` and the Admin Console do not track
+its sessions.
+
+Hoist finds every `HoistWebSocketEndpoint` Spring bean at startup, including Grails services:
+
+```groovy
+class OrderFeedService extends BaseService implements HoistWebSocketEndpoint {
+
+    String path = '/api/orders/feed'
+    WebSocketHandler handler = new OrderFeedHandler()
+}
+```
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `path` | required | Path below the context path |
+| `handler` | required | Spring `WebSocketHandler`, shared by all sessions |
+| `sendTimeLimitMs` | 60,000 | Time one send can take before the session closes |
+| `bufferSizeLimitBytes` | 50,000,000 | Size of messages waiting behind a send before the session closes |
+| `messageSizeLimitBytes` | 1,000,000 | Maximum size of an incoming message. A larger one closes the session with status 1009 |
+
+Set these as properties or in the constructor. Hoist reads them while Spring starts, before any
+service's `init()`. To negotiate a subprotocol, implement Spring's `SubProtocolCapable` on the
+handler.
+
+`AuthenticationService` authenticates each handshake as it does any other request, and can refuse it
+before the upgrade. It uses the session, `completeAuthentication()`, or
+`authenticateStatelessRequest()` for a
+[stateless request](./authentication.md#stateless-requests). A handshake that ends with no
+user, such as one to a whitelisted path, is refused with a 401. A browser cannot set an
+`Authorization` header on a WebSocket. A client that authenticates by token can send it as a second
+subprotocol instead, which keeps it out of URLs:
+
+```javascript
+new WebSocket(url, ['orders.v1', `bearer.${token}`]);
+```
+
+Read it from the `Sec-WebSocket-Protocol` header. Return only `orders.v1` from the handler's
+`getSubProtocols()`, so that the server does not return the token.
+
+In the handler:
+
+- `identityService` and `BaseService.getUser()` return the handshake's user during each callback.
+  Impersonation carries over, as for `/xhWebSocket`.
+- `session.sendMessage()` is safe to call from several threads.
+
+Keep in mind:
+
+- An endpoint has no access annotation. Any authenticated user can open it, so check roles in the
+  handler or in `AuthenticationService`.
+- Hoist checks the user at the handshake only. If a socket must not outlive its credentials, the
+  app must close it when they expire.
+- `sendMessage()` blocks its thread until the client has read the message, up to `sendTimeLimitMs`.
+  One slow client can delay every client behind it in a broadcast loop, so send from separate threads.
+- If a session passes a send limit, `sendMessage()` throws `SessionLimitExceededException`. From then
+  on `isOpen()` is false and Hoist drops new messages without an error. The session closes when the
+  send in progress completes or times out. In a broadcast loop, catch the exception for each session,
+  or it ends the loop.
+- Hoist does not ping or expire idle sockets. If the app keeps state per socket, it should do so.
+- A Grails URL mapping takes priority over an endpoint. If `/api/orders/$id` maps to a controller
+  action, a socket at `/api/orders/feed` is never reached.
+- A socket lives on one instance. To send from another instance, use `ClusterUtils` to run the send
+  on every instance.
+- Tomcat keeps an incoming buffer of `messageSizeLimitBytes` characters for each session that has
+  sent a message. Lower the limit for an endpoint with many sessions and small messages.
+
 ## Configuration
 
 ### Grails application config
@@ -195,6 +277,17 @@ via `HttpSessionHandshakeInterceptor`. This bean is conditionally registered onl
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `hoist.enableWebSockets` | `Boolean` | `true` | Master switch. When `false`, the `HoistWebSocketConfigurer` bean is not registered and no WebSocket endpoint is exposed. Set in `application.groovy`. |
+
+### Allowed origins
+
+`/xhWebSocket` and app endpoints allow the same origins as the app's CORS config:
+`grails.cors.allowedOrigins` plus `grails.cors.allowedOriginPatterns`. Per-path
+`grails.cors.mappings` do not apply. Hoist's default CORS config allows any origin. To limit both,
+set the app's own list in `application.groovy`:
+
+```groovy
+grails.cors.allowedOriginPatterns = ['https://portal.example.com', 'https://*.example.org']
+```
 
 ### Soft configuration (AppConfig)
 

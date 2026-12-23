@@ -46,6 +46,7 @@ and conventions.
 | Add distributed tracing to your app | [`tracing.md`](./tracing.md) |
 | Serve stateless requests, e.g. from callers that present a token | [`authentication.md`](./authentication.md#stateless-requests) |
 | Push messages to clients via WebSocket | [`websocket.md`](./websocket.md) |
+| Serve your own WebSocket endpoint | [`websocket.md`](./websocket.md#app-websocket-endpoints) |
 | Make HTTP calls to external services | [`http-client.md`](./http-client.md) |
 | Send emails from your app | [`email.md`](./email.md) |
 | Understand the exception hierarchy | [`exception-handling.md`](./exception-handling.md) |
@@ -71,7 +72,7 @@ Foundational patterns that everything else builds on.
 | [`request-flow.md`](./request-flow.md) | How an HTTP request flows through the Hoist framework | HoistCoreGrailsPlugin, HoistFilter, UrlMappings, HoistInterceptor, controller dispatch, JSON response |
 | [`authentication.md`](./authentication.md) | Authentication service contract and user identity | BaseAuthenticationService, BaseUserService, HoistUser, IdentityService, impersonation |
 | [`authorization.md`](./authorization.md) | Role-based access control and controller security annotations | BaseRoleService, DefaultRoleService, Role, RoleMember, `@AccessRequiresRole`, `@AccessAll`, built-in roles |
-| [`directory-services.md`](./directory-services.md) | Corporate directory integration for role resolution, username mapping, and LDAP-backed login | DirectoryService, LdapService, EntraIdService, Active Directory, Microsoft Graph, `xhLdapConfig`, `xhEntraIdConfig`, `directoryGroupProvider`, `usernameAttribute`, ErrorOr |
+| [`directory-services.md`](./directory-services.md) | Corporate directory integration for role resolution, username mapping, and LDAP-backed login | DirectoryService, LdapService, EntraIdService, Active Directory, Microsoft Graph, `xhLdapConfig`, `xhEntraIdConfig`, `directoryGroupProvider`, `usernameAttribute`, workload identity federation, ErrorOr |
 
 ### Core Features
 
@@ -141,6 +142,7 @@ breaking changes, before/after code examples, and verification checklists.
 
 | Version                                         | Key Changes |
 |-------------------------------------------------|-------------|
+| [v46.0.0](./upgrade-notes/v46-upgrade-notes.md) | Grails 8.1.1, exact-match `whitelistURIs`, GORM association sorts and env var precedence to review, `xhDbConnectionMonitor` tests new DB logins |
 | [v45.0.0](./upgrade-notes/v45-upgrade-notes.md) | MCP tooling moved to Hoist Docs (`@xh/hoist-docs`), requires hoist-react v91, `installHoistCoreTools` and the `hoist-core` MCP server removed |
 | [v44.0.0](./upgrade-notes/v44-upgrade-notes.md) | `jasypt` dependency removed, `HoistPasswordEncryptor` (BCrypt) replaces `BasicPasswordEncryptor` in app `User` classes, `grails-quartz` no longer supplied, Apache Directory `api-all` replaced by client-only artifacts |
 | [v43.0.0](./upgrade-notes/v43-upgrade-notes.md) | Grails 8, Spring Boot 4, Groovy 5, Jackson 3, Java 21 and Tomcat 11, Gradle 9 wrapper, `dataSource` and `constraints` fixes for Groovy 5 |
