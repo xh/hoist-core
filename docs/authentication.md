@@ -39,7 +39,11 @@ password validation.
 ```
 Request arrives at HoistFilter
     │
-    ├── User already in session OR URL whitelisted? ── Yes ──→ Pass through
+    ├── URL whitelisted? ── Yes ──→ Pass through
+    │
+    ├── Routed to a @Stateless controller? ── Yes ──→ completeStatelessAuthentication(), no session
+    │
+    ├── User already in session? ── Yes ──→ Pass through
     │
     └── No ──→ Call completeAuthentication()
                    │
@@ -55,7 +59,8 @@ Request arrives at HoistFilter
 
 The HTTP session is the durable source of truth for identity. It holds a single `xhIdentity`
 attribute - a `HoistIdentity` with the apparent username and the authenticated username. The
-two differ only during impersonation.
+two differ only during impersonation. A [stateless request](#stateless-requests) is the exception:
+its identity lives on the thread only.
 
 Identity accessors do not read the session directly. They read a per-thread `HoistIdentity`
 cache, which the framework installs at each thread entry point:
@@ -92,6 +97,7 @@ The app-facing contract:
 | `login(request, username, password)` | returns `false` | Support interactive form-based login |
 | `logout()` | returns `false` | Support explicit logout - clear app-specific auth state |
 | `getClientConfig()` | empty map | Send auth config to the client before authentication |
+| `completeStatelessAuthentication(request, response)` | throws | Authenticate a request to a `@Stateless` controller - see [stateless requests](#stateless-requests) |
 | `isWhitelist(request)` | exact match on `whitelistURIs` | Apply custom whitelist logic |
 
 #### `completeAuthentication()`
@@ -162,6 +168,75 @@ they can install a user on the session.
 Each entry is a full path below the app's context path, such as `/webhooks/trigger`. The default
 `isWhitelist()` compares the whole path, so `/trigger` does not match a request for
 `/webhooks/trigger`.
+
+#### Stateless requests
+
+Some callers hold no session and authenticate each request on their own. Examples are another app
+that calls this server with a token, and a service that presents an API key or a client certificate.
+A session for each of these would cost memory on the server and bind the caller to one instance. It
+would also let a cookie stand in for the credentials.
+
+To serve them, mark a controller with `@Stateless`, in addition to its access annotation. Then
+override `completeStatelessAuthentication(request, response)` in `AuthenticationService`. Hoist
+calls it for every request routed to a `@Stateless` controller, and for no other request. As in
+`completeAuthentication()`, check the credentials and call `setUser()` with the user they identify.
+If it sets no user, Hoist returns a 401. Without an override, the default throws, and each request to
+a `@Stateless` controller returns a 500.
+
+```groovy
+@Stateless
+@AccessAll
+class OrderApiController extends BaseController {
+    def list() { renderJSON(orderService.listFor(user)) }
+}
+
+class AuthenticationService extends BaseAuthenticationService {
+
+    def apiTokenService
+    def userService
+
+    protected void completeStatelessAuthentication(HttpServletRequest request, HttpServletResponse response) {
+        def token = request.getHeader('Authorization')?.replace('Bearer ', '')
+        def client = token ? apiTokenService.validate(token) : null
+        if (!client) throw new NotAuthenticatedException()
+        if (!client.scopes.contains('orders.read')) throw new NotAuthorizedException()
+
+        request.setAttribute('clientId', client.id)
+        setUser(request, userService.find(client.username))
+    }
+}
+```
+
+Hoist decides which requests are stateless from the controller that Grails routes each one to, so
+the credentials can take any form. A bearer token works, even if the app's own client also sends one
+to its other controllers. `completeAuthentication()` still handles every request to a controller
+without the annotation.
+
+For a request to a `@Stateless` controller:
+
+- Hoist ignores any session on the request and creates none. `setUser()` sets the user for that
+  request only, so any instance in the cluster can serve it. Controller code should not use the
+  session either.
+- An inactive user returns a 403. An exception returns its own status, with an empty body. Any
+  exception that is not an `HttpException` returns a 500, so convert the exceptions of a token
+  library. A failed `JSONClient` call to an identity provider passes on the provider's status, such
+  as a 404, unless you convert it. To send a header with a refusal, such as `WWW-Authenticate`, set
+  it on the response before you throw.
+- Impersonation applies to that request only. A call to log out throws.
+- A CORS preflight needs no credentials. Grails answers it before Hoist authenticates.
+- A [whitelisted](#whitelisted-uris) path needs no credentials, even on a `@Stateless` controller.
+
+`@Stateless` applies to a whole controller, never to one action. Put stateless and session actions
+in separate controllers.
+
+The same rule applies to the handshake of an
+[app WebSocket endpoint](./websocket.md#app-websocket-endpoints). Put `@Stateless` on its class.
+Hoist's own `/xhWebSocket` is never stateless.
+
+Hoist finds the `@Stateless` controllers and WebSocket endpoints at startup. To find the controller
+for a request before it authenticates it, `HoistFilter` matches the request with the same URL
+mappings that Grails routes by. It does this only in an app with at least one `@Stateless`
+controller.
 
 ### BaseUserService
 

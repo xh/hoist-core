@@ -68,6 +68,32 @@ abstract class BaseAuthenticationService extends BaseService {
 
 
     /**
+     * Authenticate a request routed to a controller or WebSocket endpoint marked {@link Stateless},
+     * from the credentials it carries, such as a token, an API key or a client certificate. Hoist
+     * calls this for every such request, and for no other. It ignores any session on the request,
+     * creates none, and never calls {@link #completeAuthentication}. Any instance in the cluster can
+     * serve the request.
+     *
+     * As in `completeAuthentication()`, check the credentials and call `setUser()` with the user they
+     * identify. For a stateless request, `setUser()` sets the user for this request only. If no user
+     * is set, Hoist returns a 401. Unlike `completeAuthentication()`, this method cannot end the
+     * request by itself: stateless callers need no redirect.
+     *
+     * Throw `NotAuthenticatedException` for missing or invalid credentials, or `NotAuthorizedException`
+     * for valid credentials that do not permit this request. Any other `HttpException` returns its own
+     * status, including one from a failed call to an identity provider. Other exceptions return a 500.
+     * Set any headers the refusal needs, such as `WWW-Authenticate`, on the response before throwing.
+     *
+     * Implementations may set request attributes, such as a token's expiry, for use by controllers.
+     *
+     * The default implementation throws, so an app must override this to serve `@Stateless` endpoints.
+     */
+    protected void completeStatelessAuthentication(HttpServletRequest request, HttpServletResponse response) {
+        throw new RuntimeException('Stateless authentication not currently implemented by this service.')
+    }
+
+
+    /**
      * Process an interactive username + password based login. App implementations supporting
      * interactive login should return true if the user can be resolved and is authenticated.
      *
@@ -101,11 +127,23 @@ abstract class BaseAuthenticationService extends BaseService {
     /**
      * Called once on every request to ensure request is authenticated before passing through to
      * rest of the framework. Not for override - see completeAuthentication() as main entry
-     * point for subclass implementation.
+     * point for subclass implementation, and completeStatelessAuthentication() for requests to
+     * {@link Stateless} endpoints.
      */
     boolean allowRequest(HttpServletRequest request, HttpServletResponse response) {
         try {
-            if (identityService.authUser || isWhitelist(request)) {
+            // 0) Whitelist
+            if (isWhitelist(request)) return true
+
+            // 1) Stateless
+            if (StatelessRouting.isStateless(request)) {
+                completeStatelessAuthentication(request, response)
+                if (!identityService.authUser) throw new NotAuthenticatedException()
+                return true
+            }
+
+            // 2) Standard, session based
+            if (identityService.authUser) {
                 return true
             }
 
@@ -113,15 +151,13 @@ abstract class BaseAuthenticationService extends BaseService {
                 return false
             }
 
-            if (!identityService.authUser) {
-                throw new NotAuthenticatedException()
-            }
+            if (!identityService.authUser) throw new NotAuthenticatedException()
 
             return true
         } catch (Throwable e) {
             // Do *not* render auth exception to unverified client. Log and return opaque response
             Utils.handleException(exception: e, logTo: this)
-            response.setStatus(e instanceof HttpException ? e.statusCode : SC_SERVER_ERROR)
+            response.setStatus((e instanceof HttpException ? e.statusCode : null) ?: SC_SERVER_ERROR)
             response.flushBuffer()
             return false
         }

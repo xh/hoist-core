@@ -20,6 +20,9 @@ import org.springframework.web.socket.WebSocketHandler
  *    `IdentityService` and `BaseService.getUser()` resolve as in an HTTP request.
  *  - gives the handler a session that is safe for concurrent sends.
  *
+ * Mark the implementing class with {@link io.xh.hoist.security.Stateless} to serve stateless requests.
+ * Hoist then authenticates each handshake to it from its own credentials, never by session.
+ *
  * Hoist reads these properties while Spring starts, before any service's `init()`. Set them as
  * properties or in the constructor.
  *

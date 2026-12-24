@@ -10,6 +10,8 @@ package io.xh.hoist.user
 import grails.testing.services.ServiceUnitTest
 import grails.testing.web.GrailsWebUnitTest
 import io.xh.hoist.security.BaseAuthenticationService
+import io.xh.hoist.security.Stateless
+import io.xh.hoist.security.TestRoutes
 import io.xh.hoist.test.HoistUnitTest
 import io.xh.hoist.test.fakes.TestUser
 import spock.lang.Specification
@@ -24,14 +26,18 @@ import jakarta.servlet.http.HttpServletResponse
  */
 class IdentityServiceSpec extends Specification implements ServiceUnitTest<IdentityService>, GrailsWebUnitTest, HoistUnitTest {
 
+    @Stateless
+    static class OrderApi {}
+
     static class StubAuthenticationService extends BaseAuthenticationService {
         boolean loginResult = false
         boolean logoutResult = false
         List loginCalls = []
+        int logoutCalls = 0
 
         protected boolean completeAuthentication(HttpServletRequest request, HttpServletResponse response) { true }
         boolean login(HttpServletRequest request, String username, String password) { loginCalls << [username, password]; loginResult }
-        boolean logout() { logoutResult }
+        boolean logout() { logoutCalls++; logoutResult }
     }
 
     StubAuthenticationService authService = new StubAuthenticationService()
@@ -110,6 +116,28 @@ class IdentityServiceSpec extends Specification implements ServiceUnitTest<Ident
         then:
         def e = thrown(RuntimeException)
         e.message.contains('outside the context of a request')
+    }
+
+    def 'impersonation on a stateless request applies to that request only, and leaves its session alone'() {
+        given:
+        service.noteUserAuthenticated(request, testUserService.find('admin'))
+        TestRoutes.routeStateless(request, OrderApi)
+
+        when:
+        service.impersonate('bob')
+
+        then:
+        service.username == 'bob'
+        service.authUsername == 'admin'
+        (session.getAttribute('xhIdentity') as HoistIdentity).username == 'admin'
+        testTrackService.tracked*.msg == ['Started impersonation']
+
+        when:
+        service.endImpersonate()
+
+        then:
+        service.username == 'admin'
+        (session.getAttribute('xhIdentity') as HoistIdentity).username == 'admin'
     }
 
     def 'switching targets ends the previous impersonation first'() {
@@ -208,6 +236,21 @@ class IdentityServiceSpec extends Specification implements ServiceUnitTest<Ident
         service.username == null
     }
 
+    def 'logout is refused on a stateless request, and leaves its session alone'() {
+        given:
+        service.noteUserAuthenticated(request, testUserService.find('bob'))
+        authService.logoutResult = true
+        TestRoutes.routeStateless(request, OrderApi)
+
+        when:
+        service.logout()
+
+        then:
+        thrown(RuntimeException)
+        authService.logoutCalls == 0
+        (session.getAttribute('xhIdentity') as HoistIdentity).username == 'bob'
+    }
+
     def 'an authenticated user is recorded on the session and re-installed from it on a later request'() {
         when:
         service.noteUserAuthenticated(request, testUserService.find('bob'))
@@ -223,7 +266,7 @@ class IdentityServiceSpec extends Specification implements ServiceUnitTest<Ident
         service.username == null
 
         when:
-        service.installIdentityFromRequest(request)
+        service.installIdentityFromSession(request)
 
         then:
         service.username == 'bob'
