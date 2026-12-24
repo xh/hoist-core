@@ -8,7 +8,6 @@
 package io.xh.hoist
 
 import groovy.transform.CompileStatic
-import io.xh.hoist.exception.NotAuthenticatedException
 import io.xh.hoist.exception.NotAuthorizedException
 import io.xh.hoist.exception.NotFoundException
 import io.xh.hoist.log.LogSupport
@@ -17,8 +16,6 @@ import io.xh.hoist.security.AccessAll
 import io.xh.hoist.security.AccessRequiresAllRoles
 import io.xh.hoist.security.AccessRequiresAnyRole
 import io.xh.hoist.security.AccessRequiresRole
-import io.xh.hoist.security.BaseAuthenticationService
-import io.xh.hoist.security.Stateless
 import io.xh.hoist.telemetry.trace.SpanRef
 import io.xh.hoist.user.HoistUser
 import io.xh.hoist.user.IdentityService
@@ -75,15 +72,6 @@ class HoistInterceptor implements LogSupport {
 
         // Paranoia? This should already have been mapped to xh/notFound
         if (!method) throw new NotFoundException()
-
-        // Stateless requests reach only @Stateless endpoints, which accept nothing else.
-        def stateless = BaseAuthenticationService.isStatelessRequest(req)
-        if ((method.isAnnotationPresent(Stateless) || clazz.isAnnotationPresent(Stateless)) != stateless) {
-            throw new NotAuthenticatedException(stateless ?
-                'This endpoint does not accept stateless requests.' :
-                'This endpoint accepts only stateless requests.'
-            )
-        }
 
         // Eval security annotations, return true if allowed, or throw 403 (Forbidden).
         def ann = annotations.findResult {method.getAnnotation(it)} ?: annotations.findResult {clazz.getAnnotation(it)}

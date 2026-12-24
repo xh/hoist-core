@@ -20,6 +20,7 @@ import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 
 import static io.opentelemetry.api.trace.SpanKind.SERVER
+import static io.xh.hoist.security.StatelessRouting.markStateless
 import static io.xh.hoist.util.Utils.authenticationService
 import static io.xh.hoist.util.Utils.identityService
 import static io.xh.hoist.util.Utils.traceService
@@ -51,7 +52,7 @@ class HoistFilter implements Filter, LogSupport {
 
             // Always restore trace context, but conditionally add span here.
             try (def scope = traceContextService.restoreContextFromRequest(httpRequest)) {
-                identityService.installIdentityFromRequest(httpRequest)
+                if (!markStateless(httpRequest)) identityService.installIdentityFromSession(httpRequest)
                 shouldTrace(httpRequest) ?
                     handleRequestTraced(httpRequest, httpResponse, chain) :
                     handleRequest(httpRequest, httpResponse, chain)

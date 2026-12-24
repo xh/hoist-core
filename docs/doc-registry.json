@@ -46,7 +46,7 @@
             "mcpCategory": "concept",
             "viewerCategory": "core-framework",
             "description": "Authentication service contract and user identity.",
-            "keywords": ["BaseAuthenticationService", "BaseUserService", "HoistUser", "IdentityService", "HoistIdentity", "impersonation", "authenticateStatelessRequest", "Stateless"]
+            "keywords": ["BaseAuthenticationService", "BaseUserService", "HoistUser", "IdentityService", "HoistIdentity", "impersonation", "completeStatelessAuthentication", "Stateless"]
         },
         {
             "id": "docs/authorization.md",

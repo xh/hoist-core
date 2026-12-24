@@ -21,7 +21,7 @@ import org.springframework.web.socket.WebSocketHandler
  *  - gives the handler a session that is safe for concurrent sends.
  *
  * Mark the implementing class with {@link io.xh.hoist.security.Stateless} to serve stateless requests.
- * As for a controller, the endpoint then accepts nothing else, and without it refuses them (401).
+ * Hoist then authenticates each handshake to it from its own credentials, never by session.
  *
  * Hoist reads these properties while Spring starts, before any service's `init()`. Set them as
  * properties or in the constructor.

@@ -31,18 +31,19 @@ import java.net.http.HttpResponse
 
 /**
  * Tests stateless requests end to end, over an embedded Tomcat on a free port, with the real
- * `HoistFilter`. A request with an `X-Api-Key` header is stateless, and the key `good` is user `bob`.
- * Any other request authenticates by session, from an `X-User` header.
+ * `HoistFilter`. `/api` and `/orderApi` map to a stateless controller, which accepts the bearer
+ * token `good` as user `bob`. `/open` authenticates by session, from an `X-User` header.
  */
 class StatelessRequestSpec extends HoistSpec {
 
+    @Stateless
+    static class OrderApi {}
+
     static class AuthService extends BaseAuthenticationService {
-        protected String authenticateStatelessRequest(HttpServletRequest request) {
-            def key = request.getHeader('X-Api-Key')
-            if (!key) return null
-            if (key != 'good') throw new NotAuthenticatedException()
+        protected void completeStatelessAuthentication(HttpServletRequest request, HttpServletResponse response) {
+            if (request.getHeader('Authorization') != 'Bearer good') throw new NotAuthenticatedException()
             request.setAttribute('clientId', 'client1')
-            return 'bob'
+            setUser(request, Utils.userService.find('bob'))
         }
 
         protected boolean completeAuthentication(HttpServletRequest request, HttpServletResponse response) {
@@ -71,6 +72,10 @@ class StatelessRequestSpec extends HoistSpec {
         def authService = new AuthService(identityService: identityService)
         identityService.authenticationService = authService
         registerBean('authenticationService', authService)
+        TestRoutes.useStatelessControllers(OrderApi)
+        TestRoutes.use(TestRoutes.mappings { String uri ->
+            uri.startsWith('/api/') || uri.startsWith('/orderApi/') ? OrderApi : null
+        })
         start()
     }
 
@@ -80,9 +85,9 @@ class StatelessRequestSpec extends HoistSpec {
         ClusterService.instanceState = priorState
     }
 
-    def 'a stateless request is served as its user, and creates no session'() {
+    def 'a request to a stateless controller is served as its user, and creates no session'() {
         when:
-        def ret = get('/api/whoami', ['X-Api-Key': 'good'])
+        def ret = get('/api/whoami', [Authorization: 'Bearer good'])
 
         then:
         ret.statusCode() == 200
@@ -90,27 +95,37 @@ class StatelessRequestSpec extends HoistSpec {
         !ret.headers().firstValue('Set-Cookie').present
     }
 
-    def 'a stateless request neither uses nor changes a live session'() {
+    def 'a live session neither admits nor identifies a request to a stateless controller'() {
         given:
         def login = get('/open/whoami', ['X-User': 'alice'])
         def cookie = login.headers().firstValue('Set-Cookie').get().tokenize(';').first()
 
         expect:
         login.body() == 'alice|null'
-        get('/api/whoami', [Cookie: cookie, 'X-Api-Key': 'good']).body() == 'bob|client1'
-        get('/api/whoami', [Cookie: cookie, 'X-Api-Key': 'bad']).statusCode() == 401
-
-        and: 'the session is unchanged, and serves requests without the key on any path'
         get('/open/whoami', [Cookie: cookie]).body() == 'alice|null'
-        get('/api/whoami', [Cookie: cookie]).body() == 'alice|null'
+        get('/api/whoami', [Cookie: cookie]).statusCode() == 401
+        get('/%61pi/whoami', [Cookie: cookie]).statusCode() == 401
+        get('/orderApi/whoami', [Cookie: cookie]).statusCode() == 401
+        get('/orderApi/whoami', [Authorization: 'Bearer good']).body() == 'bob|client1'
+        get('/api/whoami', [Cookie: cookie, Authorization: 'Bearer bad']).statusCode() == 401
+        get('/api/whoami', [Cookie: cookie, Authorization: 'Bearer good']).body() == 'bob|client1'
+
+        and: 'the session is unchanged'
+        get('/open/whoami', [Cookie: cookie]).body() == 'alice|null'
     }
 
-    def 'a CORS preflight needs no credentials, and a refused stateless request carries CORS headers'() {
+    def 'a bearer token to any other controller takes the session path'() {
+        expect:
+        get('/open/whoami', [Authorization: 'Bearer good']).statusCode() == 401
+        get('/open/whoami', [Authorization: 'Bearer good', 'X-User': 'alice']).body() == 'alice|null'
+    }
+
+    def 'a CORS preflight to a stateless controller needs no credentials, and a refusal carries CORS headers'() {
         given:
         def preflight = [
             Origin: 'https://other.example.com',
             'Access-Control-Request-Method': 'GET',
-            'Access-Control-Request-Headers': 'x-api-key'
+            'Access-Control-Request-Headers': 'authorization'
         ]
 
         expect:
@@ -119,7 +134,7 @@ class StatelessRequestSpec extends HoistSpec {
         allowOrigin(allowed) == 'https://other.example.com'
 
         and:
-        def refused = get('/api/whoami', [Origin: 'https://other.example.com', 'X-Api-Key': 'bad'])
+        def refused = get('/api/whoami', [Origin: 'https://other.example.com'])
         refused.statusCode() == 401
         allowOrigin(refused) == 'https://other.example.com'
     }
@@ -132,7 +147,7 @@ class StatelessRequestSpec extends HoistSpec {
         server = factory.getWebServer(
             corsFilter(),
             new FilterRegistrationBean(new HoistFilter()),
-            new ServletRegistrationBean(new WhoAmIServlet(), '/api/whoami', '/open/whoami')
+            new ServletRegistrationBean(new WhoAmIServlet(), '/api/whoami', '/orderApi/whoami', '/open/whoami')
         )
         server.start()
     }

@@ -12,6 +12,8 @@ import io.xh.hoist.BaseService
 import io.xh.hoist.config.ConfigService
 import io.xh.hoist.security.BaseAuthenticationService
 import io.xh.hoist.track.TrackService
+
+import static io.xh.hoist.security.StatelessRouting.isStateless
 import static io.xh.hoist.util.Utils.getCurrentRequest
 
 import jakarta.servlet.http.HttpServletRequest
@@ -26,8 +28,8 @@ import org.springframework.web.socket.WebSocketSession
  *
  * Implementation notes:
  * The session is the durable source of truth for identity, other than for stateless requests, which
- * have none - see {@link BaseAuthenticationService#authenticateStatelessRequest}. Accessors read
- * from a per-thread {@link HoistIdentity} cache installed explicitly at each thread entry point:
+ * have none - see {@link io.xh.hoist.security.Stateless}. Accessors read from a per-thread
+ * {@link HoistIdentity} cache installed explicitly at each thread entry point:
  * {@link io.xh.hoist.HoistFilter} (HTTP request), {@link io.xh.hoist.websocket.HoistWebSocketHandler}
  * and {@link io.xh.hoist.websocket.HoistWebSocketEndpointHandler} (WS lifecycle callbacks),
  * {@link io.xh.hoist.HoistPromiseFactory} (async {@code task} workers),
@@ -172,7 +174,9 @@ class IdentityService extends BaseService {
      * Note SSO-based implementations of authenticationService will always return false.
      */
     boolean logout() {
-        ensureNotStatelessRequest(currentRequest)
+        if (isStateless(currentRequest)) {
+            throw new RuntimeException('Cannot log out of a stateless request, which has no session.')
+        }
         if (authenticationService.logout()) {
             clearIdentity()
             return true
@@ -211,11 +215,12 @@ class IdentityService extends BaseService {
 
     /**
      * Install thread identity from the given request's existing session (does not create one).
-     * Called by {@link io.xh.hoist.HoistFilter} at request entry.
+     * Called by {@link io.xh.hoist.HoistFilter} at request entry, for any request that is not
+     * stateless.
      *
      * @internal - not for application use
      */
-    void installIdentityFromRequest(HttpServletRequest request) {
+    void installIdentityFromSession(HttpServletRequest request) {
         def session = request?.getSession(false)
         installThreadIdentity(session?.getAttribute(IDENTITY_KEY) as HoistIdentity)
     }
@@ -233,17 +238,11 @@ class IdentityService extends BaseService {
     //----------------------
     // Implementation
     //----------------------
+    /** Set the identity for this request, and for later requests of its session, if it has one. */
     private void setIdentity(String username, String authUsername, HttpServletRequest request = currentRequest) {
-        ensureNotStatelessRequest(request)
         def identity = new HoistIdentity(username, authUsername)
-        request.session[IDENTITY_KEY] = identity
+        if (!isStateless(request)) request.session[IDENTITY_KEY] = identity
         threadIdentity.set(identity)
-    }
-
-    private void ensureNotStatelessRequest(HttpServletRequest request) {
-        if (BaseAuthenticationService.isStatelessRequest(request)) {
-            throw new RuntimeException('Cannot change the user of a stateless request.')
-        }
     }
 
     private void clearIdentity() {

@@ -39,9 +39,11 @@ password validation.
 ```
 Request arrives at HoistFilter
     │
-    ├── authenticateStatelessRequest() returns a user? ── Yes ──→ Pass through, no session
+    ├── URL whitelisted? ── Yes ──→ Pass through
     │
-    ├── User already in session OR URL whitelisted? ── Yes ──→ Pass through
+    ├── Routed to a @Stateless controller? ── Yes ──→ completeStatelessAuthentication(), no session
+    │
+    ├── User already in session? ── Yes ──→ Pass through
     │
     └── No ──→ Call completeAuthentication()
                    │
@@ -95,7 +97,7 @@ The app-facing contract:
 | `login(request, username, password)` | returns `false` | Support interactive form-based login |
 | `logout()` | returns `false` | Support explicit logout - clear app-specific auth state |
 | `getClientConfig()` | empty map | Send auth config to the client before authentication |
-| `authenticateStatelessRequest(request)` | returns `null` | Recognize and check a [stateless request](#stateless-requests) |
+| `completeStatelessAuthentication(request, response)` | throws | Authenticate a request to a `@Stateless` controller - see [stateless requests](#stateless-requests) |
 | `isWhitelist(request)` | exact match on `whitelistURIs` | Apply custom whitelist logic |
 
 #### `completeAuthentication()`
@@ -174,59 +176,12 @@ that calls this server with a token, and a service that presents an API key or a
 A session for each of these would cost memory on the server and bind the caller to one instance. It
 would also let a cookie stand in for the credentials.
 
-To serve them, override `authenticateStatelessRequest(request)` in `AuthenticationService`. Hoist
-calls it for every request, before any other authentication. It returns one of three things:
-
-- `null` for a request that is not stateless. Hoist then authenticates it by session.
-- The username of the caller, for a stateless request with valid credentials.
-- An exception, for a stateless request with missing or invalid credentials.
-
-```groovy
-class AuthenticationService extends BaseAuthenticationService {
-
-    def apiKeyService
-
-    protected String authenticateStatelessRequest(HttpServletRequest request) {
-        def key = request.getHeader('X-Api-Key')
-        if (!key) return null
-
-        def client = apiKeyService.find(key)
-        if (!client) throw new NotAuthenticatedException()
-        if (!client.scopes.contains('orders.read')) throw new NotAuthorizedException()
-
-        request.setAttribute('clientId', client.id)
-        return client.username
-    }
-}
-```
-
-**Recognize these requests by a signal that the app's own client never sends,** such as a dedicated
-header. Return `null` quickly for requests without it. Some signals are unsafe:
-
-- `Authorization: Bearer`, if the app's own client sends its token that way, as an OAuth client
-  often does. Every request of the app would then be stateless.
-- A path prefix checked with `startsWith()`. `/api` also matches `/apiary`, and encoded or `..`
-  paths can reach it. Match whole segments of the decoded path below the context path.
-
-Hoist does not read the credentials itself. That stays in app code, so any scheme works. For a
-stateless request:
-
-- Hoist ignores any session on the request and creates none. The user applies to that request only,
-  so any instance in the cluster can serve it. Controller code should not use the session either.
-- An unknown username returns a 401 and an inactive user returns a 403. An exception returns its own
-  status, with an empty body. Any exception that is not an `HttpException` returns a 500, so convert
-  the exceptions of a token library. A failed `JSONClient` call to an identity provider passes on the
-  provider's status, such as a 404, unless you convert it.
-- Impersonation does not apply. An attempt to start it, to call `setUser()`, or to log out, throws.
-- A CORS preflight needs no credentials. Grails answers it before Hoist authenticates.
-
-Mark each controller or action that serves stateless requests with `@Stateless`, in addition to its
-access annotation. A stateless request reaches only these endpoints, on any route, and they accept
-no other request. Either refusal returns a 401.
-
-The same rule applies to the handshake of an
-[app WebSocket endpoint](./websocket.md#app-websocket-endpoints). Put `@Stateless` on its class.
-Hoist's own `/xhWebSocket` refuses stateless requests.
+To serve them, mark a controller with `@Stateless`, in addition to its access annotation. Then
+override `completeStatelessAuthentication(request, response)` in `AuthenticationService`. Hoist
+calls it for every request routed to a `@Stateless` controller, and for no other request. As in
+`completeAuthentication()`, check the credentials and call `setUser()` with the user they identify.
+If it sets no user, Hoist returns a 401. Without an override, the default throws, and each request to
+a `@Stateless` controller returns a 500.
 
 ```groovy
 @Stateless
@@ -234,7 +189,54 @@ Hoist's own `/xhWebSocket` refuses stateless requests.
 class OrderApiController extends BaseController {
     def list() { renderJSON(orderService.listFor(user)) }
 }
+
+class AuthenticationService extends BaseAuthenticationService {
+
+    def apiTokenService
+    def userService
+
+    protected void completeStatelessAuthentication(HttpServletRequest request, HttpServletResponse response) {
+        def token = request.getHeader('Authorization')?.replace('Bearer ', '')
+        def client = token ? apiTokenService.validate(token) : null
+        if (!client) throw new NotAuthenticatedException()
+        if (!client.scopes.contains('orders.read')) throw new NotAuthorizedException()
+
+        request.setAttribute('clientId', client.id)
+        setUser(request, userService.find(client.username))
+    }
+}
 ```
+
+Hoist decides which requests are stateless from the controller that Grails routes each one to, so
+the credentials can take any form. A bearer token works, even if the app's own client also sends one
+to its other controllers. `completeAuthentication()` still handles every request to a controller
+without the annotation.
+
+For a request to a `@Stateless` controller:
+
+- Hoist ignores any session on the request and creates none. `setUser()` sets the user for that
+  request only, so any instance in the cluster can serve it. Controller code should not use the
+  session either.
+- An inactive user returns a 403. An exception returns its own status, with an empty body. Any
+  exception that is not an `HttpException` returns a 500, so convert the exceptions of a token
+  library. A failed `JSONClient` call to an identity provider passes on the provider's status, such
+  as a 404, unless you convert it. To send a header with a refusal, such as `WWW-Authenticate`, set
+  it on the response before you throw.
+- Impersonation applies to that request only. A call to log out throws.
+- A CORS preflight needs no credentials. Grails answers it before Hoist authenticates.
+- A [whitelisted](#whitelisted-uris) path needs no credentials, even on a `@Stateless` controller.
+
+`@Stateless` applies to a whole controller, never to one action. Put stateless and session actions
+in separate controllers.
+
+The same rule applies to the handshake of an
+[app WebSocket endpoint](./websocket.md#app-websocket-endpoints). Put `@Stateless` on its class.
+Hoist's own `/xhWebSocket` is never stateless.
+
+Hoist finds the `@Stateless` controllers and WebSocket endpoints at startup. To find the controller
+for a request before it authenticates it, `HoistFilter` matches the request with the same URL
+mappings that Grails routes by. It does this only in an app with at least one `@Stateless`
+controller.
 
 ### BaseUserService
 

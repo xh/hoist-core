@@ -105,14 +105,15 @@ The filter performs three critical functions:
    in a `RUNNING` state. If the instance is still starting up or shutting down, the request is
    rejected with an `InstanceNotAvailableException` before any other processing.
 
-2. **Authentication gating** — `authenticationService.allowRequest()` first calls the app's
-   `authenticateStatelessRequest()`. If it returns a user, the request is stateless and Hoist ignores
-   any session. See [Stateless requests](./authentication.md#stateless-requests). For any other request, it
-   first checks if the request already has an authenticated user (`identityService.findAuthUser(request)`) **or** if the
-   request path is whitelisted (`isWhitelist(request)`). The path below the context path must match
-   a whitelist entry exactly. Whitelisted endpoints (`/ping`, `/xh/login`, `/xh/logout`, `/xh/ping`,
-   `/xh/version`, and `/xh/authConfig` by default) are allowed through without authentication. If
-   neither condition is met, the filter calls `completeAuthentication()` to attempt authentication.
+2. **Authentication gating** — `authenticationService.allowRequest()` first checks if the request
+   path is whitelisted (`isWhitelist(request)`). The path below the context path must match a
+   whitelist entry exactly. Whitelisted endpoints (`/ping`, `/xh/login`, `/xh/logout`, `/xh/ping`,
+   `/xh/version`, and `/xh/authConfig` by default) are allowed through without authentication. Next,
+   it authenticates a request to a `@Stateless` controller or WebSocket endpoint with the app's
+   `completeStatelessAuthentication()`, and ignores any session - see
+   [Stateless requests](./authentication.md#stateless-requests). Any other request passes if it
+   already has an authenticated user (`identityService.findAuthUser(request)`). If not, the filter
+   calls `completeAuthentication()` to attempt authentication.
    If `allowRequest()` returns `false`, the request is halted (e.g., during an OAuth redirect). See
    [`authentication.md`](./authentication.md) for details.
 
@@ -153,16 +154,14 @@ The interceptor's `before()` method:
    if the request is mapped to a controller. These have their own security.
 2. **Resolves the controller action** — Looks up the `Method` object for the requested action. If
    the method doesn't exist, throws `NotFoundException` (404).
-3. **Checks `@Stateless`** — Throws `NotAuthenticatedException` (401) if the action or its
-   controller has this annotation and the request is not stateless, or the reverse.
-4. **Evaluates access annotations** — Checks the method first, then the class, for one of the
+3. **Evaluates access annotations** — Checks the method first, then the class, for one of the
    access annotations. The first annotation found is used:
    - `@AccessAll` — Any authenticated user can access.
    - `@AccessRequiresRole("ROLE")` — User must have the specified role. Takes a single `String`.
    - `@AccessRequiresAnyRole(["R1", "R2"])` — User must have at least one. Takes a `String[]`.
    - `@AccessRequiresAllRoles(["R1", "R2"])` — User must have all. Takes a `String[]`.
    - `@Access(["R1", "R2"])` — Deprecated; equivalent to `@AccessRequiresAllRoles`. Takes a `String[]`.
-5. **Throws `NotAuthorizedException` (403)** — If the user lacks the required role(s).
+4. **Throws `NotAuthorizedException` (403)** — If the user lacks the required role(s).
 
 **Every controller endpoint must have an access annotation** — either on the method or the class.
 If none is found, the interceptor's behavior defaults to blocking the request (no annotation found

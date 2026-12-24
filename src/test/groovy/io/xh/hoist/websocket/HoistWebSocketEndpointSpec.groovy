@@ -13,6 +13,7 @@ import io.xh.hoist.cluster.ClusterService
 import io.xh.hoist.cluster.InstanceState
 import io.xh.hoist.security.BaseAuthenticationService
 import io.xh.hoist.security.Stateless
+import io.xh.hoist.security.StatelessRouting
 import io.xh.hoist.telemetry.trace.TraceContextService
 import io.xh.hoist.test.HoistSpec
 import io.xh.hoist.test.fakes.TestUser
@@ -54,15 +55,16 @@ import static java.util.concurrent.TimeUnit.SECONDS
  * Tests {@link HoistWebSocketEndpoint} end to end, over an embedded Tomcat on a free port, with the
  * real `HoistFilter` and `HoistWebSocketConfigurer`. A request authenticates from an `X-User` header,
  * or from the token `good` in its subprotocols, which is user `bob`. Either starts a session. A
- * request with an `X-Api-Key` header is stateless, and its user is the value of the key.
+ * request to a `@Stateless` endpoint authenticates from an `X-Api-Key` header, whose value is its user.
  */
 class HoistWebSocketEndpointSpec extends HoistSpec {
 
     static class AuthService extends BaseAuthenticationService {
         AuthService() { whitelistURIs.push('/open/socket') }
 
-        protected String authenticateStatelessRequest(HttpServletRequest request) {
-            request.getHeader('X-Api-Key')
+        protected void completeStatelessAuthentication(HttpServletRequest request, HttpServletResponse response) {
+            def username = request.getHeader('X-Api-Key')
+            if (username) setUser(request, Utils.userService.find(username))
         }
 
         protected boolean completeAuthentication(HttpServletRequest request, HttpServletResponse response) {
@@ -237,27 +239,31 @@ class HoistWebSocketEndpointSpec extends HoistSpec {
         endpoint.handler.events.isEmpty()
     }
 
-    def 'a stateless handshake opens a socket on a @Stateless endpoint only, which accepts no other'() {
+    def 'a @Stateless endpoint authenticates each handshake from its credentials alone'() {
         given:
         def apiKey = ['X-Api-Key': 'alice']
+        endpoint = new StatelessEndpoint()
         start()
 
-        expect: 'an endpoint without the annotation, and /xhWebSocket, refuse a stateless handshake'
-        refusal(token: null, headers: apiKey) == 401
-        refusal(token: null, headers: apiKey, path: '/xhWebSocket') == 401
-
-        when:
-        endpoint = new StatelessEndpoint()
-        restart()
-
-        then:
+        expect: 'a handshake with session credentials, or none, is refused'
         refusal(token: 'good') == 401
+        refusal(token: null) == 401
 
         when:
         connect(token: null, headers: apiKey)
 
         then:
         nextEvent() == [type: 'open', user: 'alice', data: null]
+    }
+
+    def 'other endpoints, and /xhWebSocket, ignore stateless credentials'() {
+        given:
+        def apiKey = ['X-Api-Key': 'alice']
+        start()
+
+        expect:
+        refusal(token: null, headers: apiKey) == 401
+        refusal(token: null, headers: apiKey, path: '/xhWebSocket') == 401
     }
 
     def 'a handshake from an origin outside the CORS origins is refused'() {
@@ -437,6 +443,7 @@ class HoistWebSocketEndpointSpec extends HoistSpec {
             new ServletRegistrationBean(new WhoAmIServlet(), '/open/whoami')
         )
         server.start()
+        StatelessRouting.init(grailsApplication, ctx)
     }
 
     private void restart() {
