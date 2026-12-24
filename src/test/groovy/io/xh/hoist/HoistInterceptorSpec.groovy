@@ -13,6 +13,7 @@ import io.xh.hoist.exception.NotAuthorizedException
 import io.xh.hoist.exception.NotFoundException
 import io.xh.hoist.test.HoistUnitTest
 import io.xh.hoist.test.fakes.TestUser
+import io.xh.hoist.websocket.HoistWebSocketConfigurer
 import org.grails.core.DefaultGrailsControllerClass
 import spock.lang.Specification
 
@@ -60,6 +61,59 @@ class HoistInterceptorSpec extends Specification implements InterceptorUnitTest<
         contextPath | uri
         ''          | '/xhWebSocket'
         '/app'      | '/app/xhWebSocket'
+    }
+
+    def 'handshake to an app endpoint at #uri passes'() {
+        given:
+        HoistWebSocketConfigurer.endpointPaths << '/api/socket'
+        mapToNoController(contextPath, uri)
+        request.addHeader('Upgrade', 'WebSocket')
+
+        expect:
+        interceptor.before()
+
+        cleanup:
+        HoistWebSocketConfigurer.endpointPaths.remove('/api/socket')
+
+        where:
+        contextPath | uri
+        ''          | '/api/socket'
+        '/app'      | '/app/api/socket'
+    }
+
+    def 'handshake at #uri, which is not an app endpoint, is not found'() {
+        given:
+        HoistWebSocketConfigurer.endpointPaths << '/api/socket'
+        mapToNoController('', uri)
+        request.addHeader('Upgrade', 'websocket')
+
+        when:
+        interceptor.before()
+
+        then:
+        thrown(NotFoundException)
+
+        cleanup:
+        HoistWebSocketConfigurer.endpointPaths.remove('/api/socket')
+
+        where:
+        uri << ['/api/other', '/x/api/socket']
+    }
+
+    def 'role check runs for a controller at an app endpoint path, even with the Upgrade header'() {
+        given:
+        HoistWebSocketConfigurer.endpointPaths << '/api/socket'
+        mapToController('', '/api/socket')
+        request.addHeader('Upgrade', 'websocket')
+
+        when:
+        interceptor.before()
+
+        then:
+        thrown(NotAuthorizedException)
+
+        cleanup:
+        HoistWebSocketConfigurer.endpointPaths.remove('/api/socket')
     }
 
     def 'request at the WebSocket path without the Upgrade header is not found'() {

@@ -7,6 +7,7 @@
 
 package io.xh.hoist.websocket
 
+import grails.web.mapping.cors.GrailsCorsConfiguration
 import io.xh.hoist.test.HoistSpec
 import io.xh.hoist.test.fakes.TestUser
 import jakarta.servlet.Filter
@@ -150,6 +151,7 @@ class HoistWebSocketSpec extends HoistSpec {
     private void start() {
         def ctx = new AnnotationConfigWebApplicationContext()
         ctx.register(HoistWebSocketConfigurer)
+        ctx.addBeanFactoryPostProcessor { it.registerSingleton('grailsCorsConfiguration', new GrailsCorsConfiguration()) }
         def dispatcher = new ServletRegistrationBean(new DispatcherServlet(ctx), '/')
         dispatcher.loadOnStartup = 1
         Filter login = { request, response, chain ->

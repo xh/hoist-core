@@ -12,10 +12,16 @@ import com.microsoft.aad.msal4j.IClientCredential
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
+import java.util.concurrent.Callable
 
 /**
- * The MSAL client credential for {@link EntraIdService}, built from its soft config values,
- * along with the identifying details of the certificate behind it (when so configured).
+ * The MSAL client credential for {@link EntraIdService}, built from its registered client
+ * assertion provider or its soft config values, along with the identifying details of the
+ * certificate behind it (when so configured).
+ *
+ * <p>A client assertion provider takes precedence over any configured credential. It supplies a
+ * JWT from an external identity provider that the app registration trusts - see
+ * {@link EntraIdService#setClientAssertionProvider}.
  *
  * <p>A configured certificate takes precedence over a client secret - it is the stronger
  * credential (the private key never leaves the server; MSAL signs a short-lived JWT assertion
@@ -36,25 +42,43 @@ class EntraClientCredentials {
     /** Credential passed to the MSAL client. */
     final IClientCredential credential
 
-    /** Certificate backing the credential - null when running on a client secret. */
+    /** Credential type in use - `clientAssertion`, `certificate` or `clientSecret`. */
+    final String authMode
+
+    /** Certificate backing the credential - null for the other credential types. */
     final X509Certificate certificate
 
     /**
-     * Build a credential from the `xhEntraClientPfx` / `xhEntraClientPfxPassword` /
-     * `xhEntraClientSecret` config values, any of which may be null when not configured.
+     * Build a credential from the client assertion provider, or from the `xhEntraClientPfx` /
+     * `xhEntraClientPfxPassword` / `xhEntraClientSecret` config values. Any of these may be null
+     * when not configured.
      * @param pfxBase64 base64-encoded PKCS#12 bundle holding the certificate uploaded to the
      *      app registration, its chain (if any), and its private key. Embedded whitespace from
      *      line-wrapping pipelines is tolerated.
      * @param pfxPassword password for the bundle - null for a passwordless bundle.
      * @param secret client secret - the fallback when no certificate is configured.
+     * @param assertionProvider source of client assertion JWTs - used ahead of the other
+     *      credentials when provided. MSAL calls it each time it requests a new access token.
      */
-    static EntraClientCredentials create(String pfxBase64, String pfxPassword, String secret) {
+    static EntraClientCredentials create(
+        String pfxBase64,
+        String pfxPassword,
+        String secret,
+        Callable<String> assertionProvider = null
+    ) {
+        if (assertionProvider) {
+            return new EntraClientCredentials(
+                ClientCredentialFactory.createFromCallback({ getAssertion(assertionProvider) } as Callable<String>),
+                'clientAssertion'
+            )
+        }
         if (pfxBase64) {
             try {
                 // MSAL owns all validation of the bundle - notably its requirement of exactly
                 // one private key entry, enforced here before we read the certificate back out.
                 return new EntraClientCredentials(
                     ClientCredentialFactory.createFromCertificate(pfxStream(pfxBase64), pfxPassword ?: ''),
+                    'certificate',
                     parseCertificate(pfxBase64, pfxPassword)
                 )
             } catch (Exception e) {
@@ -62,20 +86,15 @@ class EntraClientCredentials {
             }
         }
         if (secret) {
-            return new EntraClientCredentials(ClientCredentialFactory.createFromSecret(secret), null)
+            return new EntraClientCredentials(ClientCredentialFactory.createFromSecret(secret), 'clientSecret')
         }
-        throw new RuntimeException('EntraIdService credentials not configured - provide either xhEntraClientPfx + xhEntraClientPfxPassword (recommended) or xhEntraClientSecret.')
-    }
-
-    /** Credential type in use - `certificate` or `clientSecret`. */
-    String getAuthMode() {
-        certificate ? 'certificate' : 'clientSecret'
+        throw new RuntimeException('EntraIdService credentials not configured - provide xhEntraClientPfx + xhEntraClientPfxPassword (recommended over a secret), xhEntraClientSecret, or a token source via EntraIdService.setClientAssertionProvider().')
     }
 
     /**
      * Identifying details of the certificate (public material only) for the Admin Console -
      * most usefully its expiry date and its thumbprint, which matches the certificate list on
-     * the Entra ID app registration. Null when running on a client secret.
+     * the Entra ID app registration. Null for the other credential types.
      */
     Map getCertificateStats() {
         if (!certificate) return null
@@ -87,9 +106,19 @@ class EntraClientCredentials {
         ]
     }
 
-    private EntraClientCredentials(IClientCredential credential, X509Certificate certificate) {
+    private EntraClientCredentials(IClientCredential credential, String authMode, X509Certificate certificate = null) {
         this.credential = credential
+        this.authMode = authMode
         this.certificate = certificate
+    }
+
+    /** Call the provider, accepting a GString but not an arbitrary object, such as a token wrapper. */
+    private static String getAssertion(Callable<String> provider) {
+        Object ret = provider.call()
+        if (ret != null && !(ret instanceof CharSequence)) {
+            throw new RuntimeException("Client assertion provider must return a String, but returned ${ret.getClass().name}")
+        }
+        return ret?.toString()
     }
 
     /** Extract the client certificate (public material only) from the PKCS#12 bundle. */

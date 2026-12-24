@@ -16,7 +16,8 @@ import io.xh.hoist.config.TypedConfigMap
  * access tokens are held separately, in the standalone `xhEntraTenantId`, `xhEntraClientId`,
  * `xhEntraClientPfx`/`xhEntraClientPfxPassword`, and `xhEntraClientSecret` configs. Those
  * identify the tenant and app registration for the application as a whole and can be
- * referenced by other subsystems (e.g. client-side OAuth).
+ * referenced by other subsystems (e.g. client-side OAuth). An app can instead supply its
+ * credential in code, via {@link EntraIdService#setClientAssertionProvider}.
  */
 class EntraIdConfig extends TypedConfigMap {
 
@@ -40,7 +41,30 @@ class EntraIdConfig extends TypedConfigMap {
     boolean stripUsernameDomain = false
 
     /**
-     * Time (in milliseconds) to wait for any individual Graph request to resolve, including
+     * Base URL for Microsoft Graph queries, including the API version. Change to use a national
+     * cloud (e.g. `https://graph.microsoft.us/v1.0`) or a gateway that serves the same API.
+     *
+     * <p>A gateway must also rewrite the `@odata.nextLink` paging URLs in Graph responses to point
+     * to itself. A query fails if it receives a paging link to any other host, so that results
+     * cannot bypass the gateway.
+     */
+    String graphBaseUrl = 'https://graph.microsoft.com/v1.0'
+
+    /**
+     * OAuth scope requested for Graph access tokens. Change to match the national cloud (e.g.
+     * `https://graph.microsoft.us/.default`), or for a gateway that requires a token for its own
+     * app registration.
+     */
+    String graphScope = 'https://graph.microsoft.com/.default'
+
+    /**
+     * Base URL of the Entra ID login service that issues access tokens, without the tenant ID.
+     * Change to use a national cloud (e.g. `https://login.microsoftonline.us`).
+     */
+    String loginBaseUrl = 'https://login.microsoftonline.com'
+
+    /**
+     * Time (in milliseconds) to wait for any individual Graph or login request to resolve, including
      * each page of a paged result. Graph typically responds well within a second or two - a
      * request slower than this default indicates a network or configuration problem.
      */

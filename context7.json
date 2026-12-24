@@ -34,6 +34,9 @@
             "branch": "develop"
         },
         {
+            "tag": "v46.0.0"
+        },
+        {
             "tag": "v45.1.0"
         },
         {
@@ -47,9 +50,6 @@
         },
         {
             "tag": "v41.0.0"
-        },
-        {
-            "tag": "v40.5.0"
         }
     ],
     "url": "https://context7.com/xh/hoist-core",

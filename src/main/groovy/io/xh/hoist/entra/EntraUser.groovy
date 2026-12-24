@@ -30,6 +30,14 @@ class EntraUser implements JSONFormat {
     String department
     String jobTitle
     String officeLocation
+    String companyName
+
+    /** State or province of the user's address. */
+    String state
+
+    /** 'Member' for users internal to the tenant, or 'Guest' for invited external users. */
+    String userType
+
     Boolean accountEnabled
 
     /** Legacy on-prem AD sAMAccountName, populated only for accounts synced from on-prem AD. */
@@ -110,8 +118,9 @@ class EntraUser implements JSONFormat {
     }
 
     /**
-     * Graph fields suitable as the `field` argument to `EntraIdService.findUsers` - the
-     * String-typed subset of {@link #getKeys}, as `eq` filters emit quoted string literals.
+     * Graph fields suitable as the `field` argument to `EntraIdService.findUsers`. All are
+     * String-typed, as `eq` filters emit quoted string literals. Excludes `companyName`, `state`
+     * and `userType`, which can match a large part of a tenant.
      */
     static List<String> getQueryKeys() {
         [
@@ -125,7 +134,8 @@ class EntraUser implements JSONFormat {
     static List<String> getKeys() {
         [
             'id', 'userPrincipalName', 'displayName', 'givenName', 'surname', 'mail',
-            'department', 'jobTitle', 'officeLocation', 'accountEnabled',
+            'department', 'jobTitle', 'officeLocation', 'companyName', 'state', 'userType',
+            'accountEnabled',
             'onPremisesSamAccountName', 'onPremisesImmutableId', 'onPremisesSecurityIdentifier',
             'onPremisesSyncEnabled'
         ]

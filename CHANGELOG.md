@@ -13,7 +13,43 @@
   3. Plain ASCII punctuation only. Use " - " for in-sentence breaks, never an em dash.
 -->
 
-## 46.0-SNAPSHOT - unreleased
+## 47.0-SNAPSHOT - unreleased
+
+## 46.0.0 - 2026-12-21
+
+### 💥 Breaking Changes
+
+* Update any custom entry in `BaseAuthenticationService.whitelistURIs` to a full path below the
+  context path, such as `/webhooks/trigger`. Hoist now requires an exact match, so an entry that is
+  only the end of a path has no effect.
+* Update `grailsVersion` to `8.1.1`. See the
+  [Grails 8.1 upgrade guide](https://grails.apache.org/docs/8.1.0/guide/upgrading.html).
+* Review GORM sorts on an association (e.g. `sort: 'author.name'`). Grails 8.1 now includes rows
+  where the association is null.
+
+### 🎁 New Features
+
+* `xhDbConnectionMonitor` now also opens a new database connection outside the connection pool. The
+  monitor now fails as soon as the database rejects new logins, e.g. after a password change.
+  Before, the pool could hide the problem for hours. Set the new `testNewConnection` param to
+  `false` to skip this step.
+* Added multi-sheet Excel workbooks to grid export. `xh/export` accepts a `sheets` list in place of
+  top-level `meta` and `rows`, and renders one sheet per grid. Sheets get Excel-safe unique names,
+  unique table names, and an optional `tabColor`. If the sheets' combined cell count exceeds
+  `streamingCellThreshold`, every sheet is streamed. Single-grid exports are unchanged.
+* Added `GridExportImplService.renderWorkbook()`, which returns a workbook's bytes for server-side
+  callers such as a job that emails a report. Its Groovydoc documents the sheet payload.
+
+### 🐞 Bug Fixes
+
+* Fixed `/xhWebSocket` connections that stayed open but received nothing after passing a send limit.
+* Fixed a thread losing its current user when it closes another user's WebSocket channel.
+* Fixed security issues in request authentication and authorization.
+
+### 📚 Libraries
+
+* Grails `8.0.0 → 8.1.1`, incl. Spring Boot `4.1.1 → 4.1.3` and Groovy `5.1.3 → 5.1.4`
+* Jackson `3.1.7 → 3.2.4`
 
 ## 45.1.0 - 2026-12-08
 

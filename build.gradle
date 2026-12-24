@@ -61,8 +61,8 @@ dependencies {
         ['org.apache.tomcat.embed:tomcat-embed-core', 'org.apache.tomcat.embed:tomcat-embed-el',
          'org.apache.tomcat.embed:tomcat-embed-websocket', 'org.apache.tomcat:tomcat-jdbc',
          'org.apache.tomcat:tomcat-juli'].each {
-            api("$it:11.0.27") {
-                because "CVE-2026-65905, CVE-2026-65182, CVE-2026-68525 - fixed in 11.0.25"
+            api("$it:11.0.30") {
+                because "CVE-2026-118028 - fixed in 11.0.29, CVE-2026-137115 and others - fixed in 11.0.30"
             }
         }
     }
