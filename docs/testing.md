@@ -206,6 +206,14 @@ def 'all #controller.simpleName actions are secured'() {
   `@PendingFeature(reason = '...')`. The build stays green, the issue is documented, and Spock will
   fail the feature once the bug is fixed - prompting removal of the annotation.
 
+### Database behavior
+
+The in-memory `DataTest` datastore runs no SQL, so it has no database indexes, row locks or
+isolation levels. To test code that depends on them - e.g. concurrent writes that race to insert the same row - run real
+Hibernate on an in-memory H2 database instead. `ConcurrentWriteSupport` in `src/test/groovy`
+creates such a datastore and runs a task on several threads at once. See
+`PrefServiceConcurrencySpec` and `ViewServiceConcurrencySpec`. H2 is a test-only dependency.
+
 ### Running
 
 ```bash

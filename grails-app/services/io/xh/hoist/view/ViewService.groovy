@@ -8,6 +8,7 @@
 package io.xh.hoist.view
 
 import grails.gorm.transactions.Transactional
+import groovy.transform.CompileDynamic
 import groovy.transform.CompileStatic
 import io.xh.hoist.BaseService
 import io.xh.hoist.exception.ExceptionHandler
@@ -16,8 +17,10 @@ import io.xh.hoist.jsonblob.JsonBlob
 import io.xh.hoist.jsonblob.JsonBlobService
 import io.xh.hoist.track.TrackService
 import io.xh.hoist.util.Utils
+import org.springframework.dao.OptimisticLockingFailureException
 
 import static io.xh.hoist.json.JSONParser.parseObject
+import static io.xh.hoist.util.GormUtils.withWriteConflictRetry
 
 /**
  * Service to manage state for the Hoist React `ViewManager` component.
@@ -70,31 +73,36 @@ class ViewService extends BaseService {
      * These user preferences are stored alongside and loaded/refreshed with views to keep them in
      * sync with the views themselves.
      *
-     * Updates are partial merges, read and written in one transaction so that overlapping updates
-     * for the same user and type fail on the version check rather than overwriting one another.
+     * Updates are partial merges, read and written in one transaction. Overlapping updates for the
+     * same user and type, including two that both create the state blob, conflict in the database.
+     * The losing update is retried against the winner's state, so both apply. Within a caller's
+     * transaction there is no retry, and a conflict fails that transaction. See
+     * {@link io.xh.hoist.util.GormUtils#withWriteConflictRetry}.
      */
-    @Transactional
     Map updateState(String type, String viewInstance, Map update, String username = username) {
-        def currBlob = jsonBlobService.find(type, STATE_BLOB_NAME, username, username),
-            currValue = parseObject(currBlob?.value),
-            newValue = [
-                currentView: currValue?.currentView ?: [:],
-                userPinned : currValue?.userPinned ?: [:],
-                autoSave   : currValue?.autoSave ?: false
-            ]
+        withWriteConflictRetry(JsonBlob) {
+            def currBlob = jsonBlobService.find(type, STATE_BLOB_NAME, username, username),
+                currValue = parseObject(currBlob?.value),
+                newValue = [
+                    currentView: currValue?.currentView ?: [:],
+                    userPinned : currValue?.userPinned ?: [:],
+                    autoSave   : currValue?.autoSave ?: false
+                ]
 
-        if (update.containsKey('currentView')) newValue.currentView[viewInstance] = update.currentView
-        if (update.containsKey('userPinned')) (newValue.userPinned as Map).putAll(update.userPinned as Map)
-        if (update.containsKey('autoSave')) newValue.autoSave = update.autoSave
+            if (update.containsKey('currentView')) newValue.currentView[viewInstance] = update.currentView
+            if (update.containsKey('userPinned')) (newValue.userPinned as Map).putAll(update.userPinned as Map)
+            if (update.containsKey('autoSave')) newValue.autoSave = update.autoSave
 
-        // Ensure that userPinned only contains tokens for views that exist
-        if (newValue.userPinned) {
-            Map userPinned = newValue.userPinned as Map
-            userPinned.keySet().retainAll(jsonBlobService.listTokens(type, username))
+            // Ensure that userPinned only contains tokens for views that exist
+            if (newValue.userPinned) {
+                Map userPinned = newValue.userPinned as Map
+                userPinned.keySet().retainAll(jsonBlobService.listTokens(type, username))
+            }
+
+            def blob = jsonBlobService.createOrUpdate(type, STATE_BLOB_NAME, [value: newValue], username)
+            if (!currBlob) ensureNotStale(blob)
+            return getStateFromBlob(blob, viewInstance)
         }
-
-        def blob = jsonBlobService.createOrUpdate(type, STATE_BLOB_NAME, [value: newValue], username)
-        return getStateFromBlob(blob, viewInstance)
     }
 
     Map clearAllState() {
@@ -304,6 +312,23 @@ class ViewService extends BaseService {
 
         Map payload = [*: core, meta: meta]
         return jsonBlobService.update(token, payload, username)
+    }
+
+    /**
+     * Fail as a conflict if `createOrUpdate` updated a state blob that `updateState` did not read.
+     * That happens when another request creates the blob between the two reads - possible under
+     * READ COMMITTED isolation. The update was merged into empty state, so it would erase the
+     * other request's state. Failing lets the retry re-read and merge into it.
+     */
+    // Dynamic, as the session passed to withSession differs by datastore.
+    @CompileDynamic
+    private void ensureNotStale(JsonBlob blob) {
+        // After a flush, a blob created in this transaction is at version 0, and an existing blob
+        // that was changed is at version 1 or more.
+        JsonBlob.withSession { it.flush() }
+        if (blob.version) {
+            throw new OptimisticLockingFailureException("View state for '${blob.owner}' was created by another request")
+        }
     }
 
     /**

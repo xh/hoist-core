@@ -83,6 +83,16 @@ The primary API. Most methods take an optional trailing `username`, defaulting t
 | `canWriteGlobal(type, username)` | True if the user may write global blobs of the type |
 | `deleteByNameAndOwner(name, owner)` | Hard-delete all blobs with a name and owner, across types, active and archived. No access check |
 
+The unique `name` check on `JsonBlob` queries for committed blobs, so two requests that create
+the same blob at once can both pass it and leave duplicates. `createOrUpdate` guards against this.
+A blob it creates gets a `token` derived from its type, name and owner. The unique index on
+`token` then fails the second insert, and that request gets a conflict error. If an archived or
+renamed blob already holds the token, `createOrUpdate` gives that blob a random token first. The
+guard depends on the unique index on `xh_json_blob.token`. Without it, duplicates remain possible.
+`createOrUpdate` does not retry. To survive the race, run it within
+`GormUtils.withWriteConflictRetry`, as `ViewService.updateState` does. `create` keeps random tokens
+and has no such guard.
+
 `create` and `update` bind only caller-settable fields - `type` (create only), `name`,
 `description`, `value`, `meta`, `owner`, and `acl`. The service manages `token`, `archivedDate`,
 `lastUpdatedBy`, and the timestamps, and silently ignores any values supplied for them. `value` and
@@ -116,7 +126,9 @@ Persists hoist-react ViewManager views as blobs, with the ViewManager's `type` a
 | Global | `null` | `'*'` | `{group}` |
 
 Each user also has a state blob per type, named `xhUserState`. It holds their last-selected view
-per `viewInstance`, their pinned and unpinned views, and their auto-save setting. `getAllData`
+per `viewInstance`, their pinned and unpinned views, and their auto-save setting. `updateState`
+merges an update into this blob. When concurrent updates for one user conflict, e.g. from two
+browser tabs, the losing update is retried against the latest state. `getAllData`
 returns views and state together, along with `manageGlobal` - the result of
 `JsonBlobService.canWriteGlobal()` for the requesting user.
 
