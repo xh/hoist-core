@@ -29,11 +29,13 @@ class ConfigDiffServiceSpec extends Specification implements ServiceUnitTest<Con
         loginAs('admin')
     }
 
-    def 'creates, updates and deletes configs to match the given values, with one audit entry'() {
+    def 'creates, updates and deletes configs to match the given values, with an audit entry for each'() {
         when:
         service.applyRemoteValues([
-            [name: 'added', remoteValue: [name: 'added', valueType: 'int', value: '5', groupName: 'App']],
-            [name: 'changed', remoteValue: [name: 'changed', valueType: 'string', value: 'new', groupName: 'App']],
+            [name: 'added', source: 'UAT',
+             remoteValue: [name: 'added', valueType: 'int', value: '5', groupName: 'App']],
+            [name: 'changed', source: 'Production',
+             remoteValue: [name: 'changed', valueType: 'string', value: 'new', groupName: 'App']],
             [name: 'retired', remoteValue: null]
         ])
 
@@ -45,11 +47,14 @@ class ConfigDiffServiceSpec extends Specification implements ServiceUnitTest<Con
         !AppConfig.findByName('retired')
 
         and:
-        with(testTrackService.lastTracked) {
-            category == 'Audit'
-            msg == 'Applied 3 config changes from another environment'
-            data == [created: ['added'], updated: ['changed'], deleted: ['retired']]
-        }
+        testTrackService.tracked == [
+            [msg: "Created config 'added' from UAT", category: 'Audit',
+             data: [change: 'created', name: 'added', source: 'UAT']],
+            [msg: "Updated config 'changed' from Production", category: 'Audit',
+             data: [change: 'updated', name: 'changed', source: 'Production']],
+            [msg: "Deleted config 'retired' to match another environment", category: 'Audit',
+             data: [change: 'deleted', name: 'retired', source: null]]
+        ]
     }
 
     def 'accepts a typed value, as the Admin Console sends for int and bool configs'() {

@@ -11,7 +11,10 @@ import grails.testing.gorm.DataTest
 import grails.testing.services.ServiceUnitTest
 import grails.validation.ValidationException
 import io.xh.hoist.test.HoistUnitTest
+import io.xh.hoist.track.ActivityTrackingConfig
 import spock.lang.Specification
+
+import static io.xh.hoist.json.JSONSerializer.serialize
 
 /**
  * Tests {@link JsonBlobDiffService} against an in-memory {@link JsonBlob} table. The Admin Console
@@ -21,6 +24,9 @@ import spock.lang.Specification
 class JsonBlobDiffServiceSpec extends Specification implements ServiceUnitTest<JsonBlobDiffService>, DataTest, HoistUnitTest {
 
     Class[] getDomainClassesToMock() { [JsonBlob] }
+
+    // Hoist apps run with this GORM setting, from ApplicationConfig.
+    Closure doWithConfig() {{ config -> config.setAt('grails.gorm.failOnError', true) }}
 
     def setup() {
         service.trackService = testTrackService
@@ -40,7 +46,43 @@ class JsonBlobDiffServiceSpec extends Specification implements ServiceUnitTest<J
         JsonBlob.findByOwner('alice').value == '{"cols": 2}'
 
         and:
-        testTrackService.lastTracked.data == [created: [], updated: ['layout'], deleted: []]
+        testTrackService.tracked*.data ==
+            [[change: 'updated', type: 'grid', owner: null, name: 'layout', source: null]]
+    }
+
+    def 'records the type, owner, name and source of each blob in its audit entry'() {
+        when:
+        service.applyRemoteValues([
+            [type: 'grid', owner: null, name: 'layout', archivedDate: 0, source: 'UAT',
+             remoteValue: [value: '{"cols": 6}']],
+            [type: 'grid', owner: 'alice', name: 'layout', archivedDate: 0, source: 'Production',
+             remoteValue: null]
+        ])
+
+        then:
+        testTrackService.tracked == [
+            [msg: "Updated JSON blob 'layout' from UAT", category: 'Audit',
+             data: [change: 'updated', type: 'grid', owner: null, name: 'layout', source: 'UAT']],
+            [msg: "Deleted JSON blob 'layout' to match Production", category: 'Audit',
+             data: [change: 'deleted', type: 'grid', owner: 'alice', name: 'layout', source: 'Production']]
+        ]
+    }
+
+    def 'records one audit entry for each blob of a large sync, each within the data limit'() {
+        given:
+        def maxDataLength = new ActivityTrackingConfig([:]).maxDataLength
+        def longName = 'n' * 255
+
+        when:
+        service.applyRemoteValues((1..50).collect {
+            [type: 'grid', owner: "user$it".toString(), name: longName, archivedDate: 0, source: 'Production',
+             remoteValue: [type: 'grid', owner: "user$it".toString(), name: longName, value: '{}']]
+        })
+
+        then:
+        testTrackService.tracked.size() == 50
+        testTrackService.tracked*.data*.owner == (1..50).collect { "user$it".toString() }
+        testTrackService.tracked.every { serialize(it.data).size() < maxDataLength }
     }
 
     def 'creates a blob that has no match, and deletes one given no values'() {
@@ -54,6 +96,36 @@ class JsonBlobDiffServiceSpec extends Specification implements ServiceUnitTest<J
         then:
         JsonBlob.findByOwner('bob').lastUpdatedBy == 'admin'
         !JsonBlob.findByOwner('alice')
+    }
+
+    def 'gives a created blob its own token when the values carry none'() {
+        given:
+        def existingTokens = JsonBlob.list()*.token
+
+        when:
+        service.applyRemoteValues([
+            [type: 'grid', owner: 'bob', name: 'layout', archivedDate: 0,
+             remoteValue: [type: 'grid', owner: 'bob', name: 'layout', value: '{}']]
+        ])
+
+        then:
+        def token = JsonBlob.findByOwner('bob').token
+        token
+        !(token in existingTokens)
+    }
+
+    def 'keeps the token of an updated blob when the values carry none'() {
+        given:
+        def token = JsonBlob.findByOwner('alice').token
+
+        when:
+        service.applyRemoteValues([
+            [type: 'grid', owner: 'alice', name: 'layout', archivedDate: 0, remoteValue: [value: '{"cols": 6}']]
+        ])
+
+        then:
+        JsonBlob.findByOwner('alice').value == '{"cols": 6}'
+        JsonBlob.findByOwner('alice').token == token
     }
 
     def 'rejects a value that is not JSON'() {

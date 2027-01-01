@@ -17,7 +17,7 @@ class PrefDiffService extends BaseService implements DataBinder {
 
     @Transactional
     void applyRemoteValues(List records) {
-        List<String> created = [], updated = [], deleted = []
+        List<Map> auditEntries = []
 
         records.each {rec ->
             def pref = Preference.findByName(rec.name),
@@ -27,9 +27,9 @@ class PrefDiffService extends BaseService implements DataBinder {
             if (!pref) {
                 pref = new Preference(vals)
                 pref.lastUpdatedBy = authUsername
-                pref.save(flush: true, failOnError: true)
+                pref.save(flush:true)
                 logInfo("Pref '${pref.name}' created")
-                created << pref.name
+                auditEntries << auditEntry('created', pref, rec)
                 return
             }
 
@@ -37,9 +37,9 @@ class PrefDiffService extends BaseService implements DataBinder {
             if (vals) {
                 bindData(pref, vals)
                 pref.lastUpdatedBy = authUsername
-                pref.save(flush: true, failOnError: true)
+                pref.save(flush:true)
                 logInfo("Pref '${pref.name}' updated")
-                updated << pref.name
+                auditEntries << auditEntry('updated', pref, rec)
                 return
             }
 
@@ -48,15 +48,24 @@ class PrefDiffService extends BaseService implements DataBinder {
                 def name = pref.name
                 pref.delete(flush:true)
                 logInfo("Pref '${name}' deleted")
-                deleted << name
+                auditEntries << auditEntry('deleted', pref, rec)
                 return
             }
         }
 
-        trackService.track(
-            msg: "Applied ${records.size()} preference changes from another environment",
+        trackService.trackAll(auditEntries)
+    }
+
+    //------------------------
+    // Implementation
+    //------------------------
+    private Map auditEntry(String change, Preference pref, Map rec) {
+        String link = change == 'deleted' ? 'to match' : 'from',
+               msg = "${change.capitalize()} preference '${pref.name}' $link ${rec.source ?: 'another environment'}"
+        return [
+            msg: msg,
             category: 'Audit',
-            data: [created: created, updated: updated, deleted: deleted]
-        )
+            data: [change: change, name: pref.name, source: rec.source]
+        ]
     }
 }

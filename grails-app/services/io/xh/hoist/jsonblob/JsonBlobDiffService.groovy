@@ -16,7 +16,7 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
 
     @Transactional
     void applyRemoteValues(List records) {
-        List<String> created = [], updated = [], deleted = []
+        List<Map> auditEntries = []
 
         records.each {rec ->
             def blob = JsonBlob.findByTypeAndOwnerAndNameAndArchivedDate(rec.type, rec.owner, rec.name, rec.archivedDate),
@@ -26,9 +26,9 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
             if (!blob) {
                 blob = new JsonBlob(vals)
                 blob.lastUpdatedBy = authUsername
-                blob.save(flush: true, failOnError: true)
+                blob.save(flush:true)
                 logInfo("JsonBlob '${blob.name}' created")
-                created << blob.name
+                auditEntries << auditEntry('created', blob, rec)
                 return
             }
 
@@ -36,9 +36,9 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
             if (vals) {
                 bindData(blob, vals)
                 blob.lastUpdatedBy = authUsername
-                blob.save(flush: true, failOnError: true)
+                blob.save(flush:true)
                 logInfo("JsonBlob '${blob.name}' updated")
-                updated << blob.name
+                auditEntries << auditEntry('updated', blob, rec)
                 return
             }
 
@@ -47,16 +47,25 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
                 def name = blob.name
                 blob.delete(flush:true)
                 logInfo("JsonBlob '${name}' deleted")
-                deleted << name
+                auditEntries << auditEntry('deleted', blob, rec)
                 return
             }
         }
 
-        trackService.track(
-            msg: "Applied ${records.size()} JSON blob changes from another environment",
-            category: 'Audit',
-            data: [created: created, updated: updated, deleted: deleted]
-        )
+        trackService.trackAll(auditEntries)
     }
 
+    //------------------------
+    // Implementation
+    //------------------------
+    // A blob name is unique only within its type and owner, so the data carries all three.
+    private Map auditEntry(String change, JsonBlob blob, Map rec) {
+        String link = change == 'deleted' ? 'to match' : 'from',
+               msg = "${change.capitalize()} JSON blob '${blob.name}' $link ${rec.source ?: 'another environment'}"
+        return [
+            msg: msg,
+            category: 'Audit',
+            data: [change: change, type: blob.type, owner: blob.owner, name: blob.name, source: rec.source]
+        ]
+    }
 }

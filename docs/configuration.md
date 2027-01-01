@@ -33,8 +33,8 @@ value might need to change without a code deployment. Common cases include:
   release cycle, such as polling intervals, batch sizes, or display settings.
 
 Because each environment maintains its own config values independently, the Admin Console's
-"Config Differ" tool can be used to compare and selectively sync configs across environments —
-keeping intentional differences in place while catching unintended drift.
+"Compare Environments" tool can be used to compare and selectively sync configs across
+environments - keeping intentional differences in place while catching unintended drift.
 
 ---
 
@@ -496,16 +496,21 @@ configs.
 
 #### ConfigDiffService
 
-An internal implementation service that powers the Admin Console's "Config Differ" tool, enabling
-comparison and synchronization of configs across environments.
+An internal implementation service that powers the Admin Console's "Compare Environments" tool,
+enabling comparison and synchronization of configs across environments.
 
 The differ runs in the admin's browser. It reads the configs of each environment listed in
 `xhAppInstances`, with the admin's own session in that environment, and writes the changes the
 admin applies. Each environment enforces its own roles: reading requires `HOIST_ADMIN_READER` and
-writing requires `HOIST_ADMIN`. A write records an `Audit` activity entry that names each config
-created, updated and deleted.
+writing requires `HOIST_ADMIN`.
 
-List each environment in `xhAppInstances` as a root URL, or as an object that also names it:
+A write records one `Audit` activity entry for each config created, updated or deleted. The
+environment that receives the changes holds the entries. Each entry names the config and the
+environment it was copied from. The differ supplies that source as a label, and the server does not
+verify it.
+
+List each environment in `xhAppInstances` as a root URL, or as an object that also names it. The
+object form requires hoist-react v94 or later:
 
 ```json
 [
@@ -513,6 +518,9 @@ List each environment in `xhAppInstances` as a root URL, or as an object that al
     {"name": "Production", "url": "https://app.example.com"}
 ]
 ```
+
+An app that limits its allowed origins, with `grails.cors.allowedOrigins` or
+`grails.cors.allowedOriginPatterns`, must allow the origins of its other environments.
 
 The differ stores its own state in the `xhDifferConfig` config. Its `envSpecific` key lists the
 records whose values are meant to differ in each environment, such as a host name. The differ

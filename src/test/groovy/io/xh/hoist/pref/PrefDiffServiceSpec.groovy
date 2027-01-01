@@ -21,6 +21,9 @@ class PrefDiffServiceSpec extends Specification implements ServiceUnitTest<PrefD
 
     Class[] getDomainClassesToMock() { [Preference, UserPreference] }
 
+    // Hoist apps run with this GORM setting, from ApplicationConfig.
+    Closure doWithConfig() {{ config -> config.setAt('grails.gorm.failOnError', true) }}
+
     def setup() {
         service.trackService = testTrackService
         new Preference(name: 'pageSize', type: 'int', defaultValue: '25', groupName: 'App', lastUpdatedBy: 'test')
@@ -38,10 +41,28 @@ class PrefDiffServiceSpec extends Specification implements ServiceUnitTest<PrefD
         Preference.findByName('pageSize').defaultValue == '50'
 
         and:
-        with(testTrackService.lastTracked) {
-            category == 'Audit'
-            data == [created: [], updated: ['pageSize'], deleted: []]
-        }
+        testTrackService.tracked == [
+            [msg: "Updated preference 'pageSize' from another environment", category: 'Audit',
+             data: [change: 'updated', name: 'pageSize', source: null]]
+        ]
+    }
+
+    def 'records the source of each preference in the audit entry'() {
+        when:
+        service.applyRemoteValues([
+            [name: 'pageSize', source: 'UAT',
+             remoteValue: [name: 'pageSize', type: 'int', defaultValue: '50', groupName: 'App']],
+            [name: 'theme', source: 'Production',
+             remoteValue: [name: 'theme', type: 'string', defaultValue: 'dark', groupName: 'App']]
+        ])
+
+        then:
+        testTrackService.tracked == [
+            [msg: "Updated preference 'pageSize' from UAT", category: 'Audit',
+             data: [change: 'updated', name: 'pageSize', source: 'UAT']],
+            [msg: "Created preference 'theme' from Production", category: 'Audit',
+             data: [change: 'created', name: 'theme', source: 'Production']]
+        ]
     }
 
     def 'rejects a default value that is not valid for its type'() {

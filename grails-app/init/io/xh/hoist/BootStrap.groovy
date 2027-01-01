@@ -123,7 +123,7 @@ class BootStrap implements LogSupport {
                 defaultValue: [],
                 clientVisible: true,
                 groupName: 'xh.io',
-                note: 'This app\'s deployments in other environments, for the Admin Console\'s "Compare Environments" tools. List each as a root URL, or as an object with a `name` and a `url`.'
+                note: 'This app\'s deployments in other environments, for the Admin Console\'s "Compare Environments" tools. List each as a root URL, or as an object with a `name` and a `url`. The object form requires hoist-react v94 or later.'
             ),
             new ConfigSpec(
                 name: 'xhAppTimeZone',

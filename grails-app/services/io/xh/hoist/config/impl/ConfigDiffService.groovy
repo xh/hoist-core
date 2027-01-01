@@ -25,7 +25,7 @@ class ConfigDiffService extends BaseService implements DataBinder {
 
     @Transactional
     void applyRemoteValues(List records) {
-        List<String> created = [], updated = [], deleted = []
+        List<Map> auditEntries = []
 
         records.each {rec ->
             def config = AppConfig.findByName(rec.name),
@@ -37,7 +37,7 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
                 logInfo("Config '${config.name}' created")
-                created << config.name
+                auditEntries << auditEntry('created', config, rec)
                 return
             }
 
@@ -47,7 +47,7 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
                 logInfo("Config '${config.name}' updated")
-                updated << config.name
+                auditEntries << auditEntry('updated', config, rec)
                 return
             }
 
@@ -56,15 +56,24 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 def name = config.name
                 config.delete(flush:true)
                 logInfo("Config '${name}' deleted")
-                deleted << name
+                auditEntries << auditEntry('deleted', config, rec)
                 return
             }
         }
 
-        trackService.track(
-            msg: "Applied ${records.size()} config changes from another environment",
+        trackService.trackAll(auditEntries)
+    }
+
+    //------------------------
+    // Implementation
+    //------------------------
+    private Map auditEntry(String change, AppConfig config, Map rec) {
+        String link = change == 'deleted' ? 'to match' : 'from',
+               msg = "${change.capitalize()} config '${config.name}' $link ${rec.source ?: 'another environment'}"
+        return [
+            msg: msg,
             category: 'Audit',
-            data: [created: created, updated: updated, deleted: deleted]
-        )
+            data: [change: change, name: config.name, source: rec.source]
+        ]
     }
 }
