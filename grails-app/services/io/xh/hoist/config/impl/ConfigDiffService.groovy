@@ -7,10 +7,12 @@
 
 package io.xh.hoist.config.impl
 
+import grails.compiler.GrailsCompileStatic
 import grails.gorm.transactions.Transactional
 import grails.web.databinding.DataBinder
 import io.xh.hoist.BaseService
 import io.xh.hoist.config.AppConfig
+import io.xh.hoist.track.TrackService
 
 /**
  * Internal support service backing the Admin Console's config diff/import workflow — applies
@@ -19,17 +21,19 @@ import io.xh.hoist.config.AppConfig
  *
  * @internal - not intended for direct use by applications.
  */
+@GrailsCompileStatic
 class ConfigDiffService extends BaseService implements DataBinder {
 
-    def trackService
+    TrackService trackService
 
     @Transactional
-    void applyRemoteValues(List records) {
+    void applyRemoteValues(List<Map> records) {
         List<Map> auditEntries = []
 
         records.each {rec ->
-            def config = AppConfig.findByName(rec.name),
-                vals = rec.remoteValue
+            AppConfig config = AppConfig.findByName(rec.name as String)
+            Map vals = rec.remoteValue as Map
+            String source = rec.source
 
             // create new config based on remote values
             if (!config) {
@@ -37,7 +41,7 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
                 logInfo("Config '${config.name}' created")
-                auditEntries << auditEntry('created', config, rec)
+                auditEntries << auditEntry('created', config, source)
                 return
             }
 
@@ -47,7 +51,7 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
                 logInfo("Config '${config.name}' updated")
-                auditEntries << auditEntry('updated', config, rec)
+                auditEntries << auditEntry('updated', config, source)
                 return
             }
 
@@ -56,7 +60,7 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 def name = config.name
                 config.delete(flush:true)
                 logInfo("Config '${name}' deleted")
-                auditEntries << auditEntry('deleted', config, rec)
+                auditEntries << auditEntry('deleted', config, source)
                 return
             }
         }
@@ -67,13 +71,13 @@ class ConfigDiffService extends BaseService implements DataBinder {
     //------------------------
     // Implementation
     //------------------------
-    private Map auditEntry(String change, AppConfig config, Map rec) {
+    private Map auditEntry(String change, AppConfig config, String source) {
         String link = change == 'deleted' ? 'to match' : 'from',
-               msg = "${change.capitalize()} config '${config.name}' $link ${rec.source ?: 'another environment'}"
+               msg = "${change.capitalize()} config '${config.name}' $link ${source ?: 'another environment'}"
         return [
             msg: msg,
             category: 'Audit',
-            data: [change: change, name: config.name, source: rec.source]
+            data: [change: change, name: config.name, source: source]
         ]
     }
 }

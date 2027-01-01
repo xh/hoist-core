@@ -7,21 +7,25 @@
 
 package io.xh.hoist.pref
 
+import grails.compiler.GrailsCompileStatic
 import grails.gorm.transactions.Transactional
 import grails.web.databinding.DataBinder
 import io.xh.hoist.BaseService
+import io.xh.hoist.track.TrackService
 
+@GrailsCompileStatic
 class PrefDiffService extends BaseService implements DataBinder {
 
-    def trackService
+    TrackService trackService
 
     @Transactional
-    void applyRemoteValues(List records) {
+    void applyRemoteValues(List<Map> records) {
         List<Map> auditEntries = []
 
         records.each {rec ->
-            def pref = Preference.findByName(rec.name),
-                vals = rec.remoteValue
+            Preference pref = Preference.findByName(rec.name as String)
+            Map vals = rec.remoteValue as Map
+            String source = rec.source
 
             // create new pref based on remote values
             if (!pref) {
@@ -29,7 +33,7 @@ class PrefDiffService extends BaseService implements DataBinder {
                 pref.lastUpdatedBy = authUsername
                 pref.save(flush:true)
                 logInfo("Pref '${pref.name}' created")
-                auditEntries << auditEntry('created', pref, rec)
+                auditEntries << auditEntry('created', pref, source)
                 return
             }
 
@@ -39,7 +43,7 @@ class PrefDiffService extends BaseService implements DataBinder {
                 pref.lastUpdatedBy = authUsername
                 pref.save(flush:true)
                 logInfo("Pref '${pref.name}' updated")
-                auditEntries << auditEntry('updated', pref, rec)
+                auditEntries << auditEntry('updated', pref, source)
                 return
             }
 
@@ -48,7 +52,7 @@ class PrefDiffService extends BaseService implements DataBinder {
                 def name = pref.name
                 pref.delete(flush:true)
                 logInfo("Pref '${name}' deleted")
-                auditEntries << auditEntry('deleted', pref, rec)
+                auditEntries << auditEntry('deleted', pref, source)
                 return
             }
         }
@@ -59,13 +63,13 @@ class PrefDiffService extends BaseService implements DataBinder {
     //------------------------
     // Implementation
     //------------------------
-    private Map auditEntry(String change, Preference pref, Map rec) {
+    private Map auditEntry(String change, Preference pref, String source) {
         String link = change == 'deleted' ? 'to match' : 'from',
-               msg = "${change.capitalize()} preference '${pref.name}' $link ${rec.source ?: 'another environment'}"
+               msg = "${change.capitalize()} preference '${pref.name}' $link ${source ?: 'another environment'}"
         return [
             msg: msg,
             category: 'Audit',
-            data: [change: change, name: pref.name, source: rec.source]
+            data: [change: change, name: pref.name, source: source]
         ]
     }
 }

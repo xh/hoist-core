@@ -89,7 +89,8 @@ class JsonBlobDiffServiceSpec extends Specification implements ServiceUnitTest<J
         when:
         service.applyRemoteValues([
             [type: 'grid', owner: 'bob', name: 'layout', archivedDate: 0,
-             remoteValue: [type: 'grid', owner: 'bob', name: 'layout', value: '{}']],
+             // `archived` is derived, so it has no property to bind to. The Admin Console sends it.
+             remoteValue: [type: 'grid', owner: 'bob', name: 'layout', value: '{}', archived: false, archivedDate: 0]],
             [type: 'grid', owner: 'alice', name: 'layout', archivedDate: 0, remoteValue: null]
         ])
 

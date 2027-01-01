@@ -6,21 +6,25 @@
  */
 package io.xh.hoist.jsonblob
 
+import grails.compiler.GrailsCompileStatic
 import grails.gorm.transactions.Transactional
 import grails.web.databinding.DataBinder
 import io.xh.hoist.BaseService
+import io.xh.hoist.track.TrackService
 
+@GrailsCompileStatic
 class JsonBlobDiffService extends BaseService implements DataBinder {
 
-    def trackService
+    TrackService trackService
 
     @Transactional
-    void applyRemoteValues(List records) {
+    void applyRemoteValues(List<Map> records) {
         List<Map> auditEntries = []
 
         records.each {rec ->
-            def blob = JsonBlob.findByTypeAndOwnerAndNameAndArchivedDate(rec.type, rec.owner, rec.name, rec.archivedDate),
-                vals = rec.remoteValue
+            JsonBlob blob = JsonBlob.findByTypeAndOwnerAndNameAndArchivedDate(rec.type, rec.owner, rec.name, rec.archivedDate)
+            Map vals = rec.remoteValue as Map
+            String source = rec.source
 
             // create new blob based on remote values
             if (!blob) {
@@ -28,7 +32,7 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
                 blob.lastUpdatedBy = authUsername
                 blob.save(flush:true)
                 logInfo("JsonBlob '${blob.name}' created")
-                auditEntries << auditEntry('created', blob, rec)
+                auditEntries << auditEntry('created', blob, source)
                 return
             }
 
@@ -38,7 +42,7 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
                 blob.lastUpdatedBy = authUsername
                 blob.save(flush:true)
                 logInfo("JsonBlob '${blob.name}' updated")
-                auditEntries << auditEntry('updated', blob, rec)
+                auditEntries << auditEntry('updated', blob, source)
                 return
             }
 
@@ -47,7 +51,7 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
                 def name = blob.name
                 blob.delete(flush:true)
                 logInfo("JsonBlob '${name}' deleted")
-                auditEntries << auditEntry('deleted', blob, rec)
+                auditEntries << auditEntry('deleted', blob, source)
                 return
             }
         }
@@ -59,13 +63,13 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
     // Implementation
     //------------------------
     // A blob name is unique only within its type and owner, so the data carries all three.
-    private Map auditEntry(String change, JsonBlob blob, Map rec) {
+    private Map auditEntry(String change, JsonBlob blob, String source) {
         String link = change == 'deleted' ? 'to match' : 'from',
-               msg = "${change.capitalize()} JSON blob '${blob.name}' $link ${rec.source ?: 'another environment'}"
+               msg = "${change.capitalize()} JSON blob '${blob.name}' $link ${source ?: 'another environment'}"
         return [
             msg: msg,
             category: 'Audit',
-            data: [change: change, type: blob.type, owner: blob.owner, name: blob.name, source: rec.source]
+            data: [change: change, type: blob.type, owner: blob.owner, name: blob.name, source: source]
         ]
     }
 }
