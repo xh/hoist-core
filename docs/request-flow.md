@@ -106,11 +106,14 @@ The filter performs three critical functions:
    rejected with an `InstanceNotAvailableException` before any other processing.
 
 2. **Authentication gating** — `authenticationService.allowRequest()` first checks if the request
-   already has an authenticated user (`identityService.findAuthUser(request)`) **or** if the
-   request path is whitelisted (`isWhitelist(request)`). The path below the context path must match
-   a whitelist entry exactly. Whitelisted endpoints (`/ping`, `/xh/login`, `/xh/logout`, `/xh/ping`,
-   `/xh/version`, and `/xh/authConfig` by default) are allowed through without authentication. If
-   neither condition is met, the filter calls `completeAuthentication()` to attempt authentication.
+   path is whitelisted (`isWhitelist(request)`). The path below the context path must match a
+   whitelist entry exactly. Whitelisted endpoints (`/ping`, `/xh/login`, `/xh/logout`, `/xh/ping`,
+   `/xh/version`, and `/xh/authConfig` by default) are allowed through without authentication. Next,
+   it authenticates a request to a `@Stateless` controller or WebSocket endpoint with the app's
+   `completeStatelessAuthentication()`, and ignores any session - see
+   [Stateless requests](./authentication.md#stateless-requests). Any other request passes if it
+   already has an authenticated user (`identityService.findAuthUser(request)`). If not, the filter
+   calls `completeAuthentication()` to attempt authentication.
    If `allowRequest()` returns `false`, the request is halted (e.g., during an OAuth redirect). See
    [`authentication.md`](./authentication.md) for details.
 

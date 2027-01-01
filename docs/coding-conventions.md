@@ -899,8 +899,9 @@ same class.
 ### Pass `username` from Background Calls to `trackService.track()`
 
 `TrackService.track()` reads the current authenticated user from the request context. Timers and
-background threads have no request context, so the call would record an empty user. Pass `username`
-explicitly when tracking from background work:
+background threads have no request context, so there is no user to read. `TrackLog` requires a
+`username`, so the entry would fail to save. Pass `username` explicitly when tracking from
+background work:
 
 ```groovy
 // Do: explicit username for background track

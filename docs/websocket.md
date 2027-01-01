@@ -229,8 +229,10 @@ Set these as properties or in the constructor. Hoist reads them while Spring sta
 service's `init()`. To negotiate a subprotocol, implement Spring's `SubProtocolCapable` on the
 handler.
 
-`AuthenticationService` authenticates each handshake as it does any other request, by session or
-by `completeAuthentication()`, and can refuse it before the upgrade. A handshake that ends with no
+`AuthenticationService` authenticates each handshake as it does any other request, and can refuse it
+before the upgrade. To serve [stateless requests](./authentication.md#stateless-requests), mark the
+endpoint's class with `@Stateless`. Hoist then authenticates each handshake to it with
+`completeStatelessAuthentication()`, never by session. A handshake that ends with no
 user, such as one to a whitelisted path, is refused with a 401. A browser cannot set an
 `Authorization` header on a WebSocket. A client that authenticates by token can send it as a second
 subprotocol instead, which keeps it out of URLs:

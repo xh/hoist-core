@@ -27,6 +27,7 @@ establishes *who* the user is, authorization determines *what* they can do.
 | `@AccessRequiresAnyRole` | `src/main/groovy/io/xh/hoist/security/` | Any-of-roles annotation |
 | `@AccessRequiresAllRoles` | `src/main/groovy/io/xh/hoist/security/` | All-of-roles annotation |
 | `@AccessAll` | `src/main/groovy/io/xh/hoist/security/` | Open access annotation |
+| `@Stateless` | `src/main/groovy/io/xh/hoist/security/` | Marks the controllers and app WebSocket endpoints that serve stateless requests |
 | `@Access` | `src/main/groovy/io/xh/hoist/security/` | Deprecated legacy annotation (equivalent to `@AccessRequiresAllRoles`) |
 
 ## Architecture
@@ -91,6 +92,13 @@ Allows any authenticated user, regardless of roles:
 @AccessAll
 def healthCheck() { /* ... */ }
 ```
+
+#### `@Stateless`
+
+Marks a controller or `HoistWebSocketEndpoint` class that serves stateless requests. Hoist
+authenticates every request to it from the credentials it carries, never by session. This is not an
+access annotation: on a controller, use it together with one of the above. See
+[Stateless requests](./authentication.md#stateless-requests).
 
 #### `@Access` (Deprecated)
 

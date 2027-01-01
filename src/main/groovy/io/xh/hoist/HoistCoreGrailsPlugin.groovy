@@ -13,6 +13,7 @@ import io.xh.hoist.cluster.ClusterService
 import io.xh.hoist.cluster.InstanceState
 import io.xh.hoist.exception.ExceptionHandler
 import io.xh.hoist.exception.HoistExceptionResolver
+import io.xh.hoist.security.StatelessRouting
 import io.xh.hoist.util.Timer
 import io.xh.hoist.util.Utils
 import io.xh.hoist.websocket.HoistWebSocketConfigurer
@@ -77,6 +78,7 @@ class HoistCoreGrailsPlugin extends Plugin {
     void doWithApplicationContext() {
         ensureServletVersion()
         Utils.appContext = applicationContext
+        StatelessRouting.init(grailsApplication, applicationContext)
 
         // Back `task {}` with an unbounded cached thread pool, as in Grails 7. Grails 8 defaults to
         // Spring's `applicationTaskExecutor` which deadlocks the nested blocking tasks we use

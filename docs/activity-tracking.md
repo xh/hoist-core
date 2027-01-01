@@ -95,9 +95,8 @@ Parameters:
 | `logData` | `Object` | `null` | Keys from data to include in log output, or `true` to log all. Nested maps log as dotted keys (see below) |
 | `correlationId` | `String` | `null` | Links related entries |
 | `timestamp` | `Long` | current time | Epoch ms when the event occurred |
-
-| `username` | `String` | auto | Set by Hoist — not for application use |
-| `impersonating` | `String` | auto | Set by Hoist — not for application use |
+| `username` | `String` | current user | User who performed the action. Required outside a request (see [Not handling async contexts](#not-handling-async-contexts)) |
+| `impersonating` | `String` | auto | Username of the impersonated user, if any. Set it only outside a request |
 
 The method is intentionally fire-and-forget — it processes entries asynchronously on a background
 thread to avoid delaying the calling request.
@@ -164,8 +163,15 @@ compliant periods.
 
 #### Cluster Event
 
-Every tracked entry (even those not persisted) is published to the `xhTrackReceived` Hazelcast
-topic. Services can subscribe to this for real-time monitoring:
+Hoist publishes tracked entries to the `xhTrackReceived` Hazelcast topic. This includes entries that
+it does not persist because of severity filtering, rate limiting, or `disableTrackLog`. There are two
+exceptions:
+
+- An entry that fails to save is not published.
+- A user comment on a recent client error is merged into the existing entry. Hoist publishes the
+  updated entry to `xhClientErrorCommented` instead.
+
+Services can subscribe to `xhTrackReceived` for real-time monitoring:
 
 ```groovy
 void init() {
@@ -350,16 +356,16 @@ Client-side tracking is the most common use of the activity tracking system. The
 tracks user activity through `XH.track()` and its `TrackService`. Client entries are batched and
 sent to the server's `/xh/track` endpoint, where `TrackService.trackAll()` processes them.
 
-The most common pattern uses the `.track()` extension method on `Promise`, which automatically
-captures elapsed time:
+To track a load or other async work, add `track()` to a `Runner` chain. The chain captures elapsed
+time automatically:
 
 ```typescript
-async doLoadAsync() {
+override async doLoadAsync(loadSpec: LoadSpec) {
     try {
-        const data = await XH.fetchService
-            .fetchJson({url: 'api/positions'})
+        const data = await this.runner({loadSpec})
             .linkTo(this.loadTask)
-            .track({category: 'Portfolio', message: 'Loaded positions'});
+            .track({category: 'Portfolio', message: 'Loaded positions'})
+            .fetchJson({url: 'positions'});
 
         runInAction(() => this.updatePositions(data));
     } catch (e) {
@@ -368,15 +374,20 @@ async doLoadAsync() {
 }
 ```
 
+Pass the `loadSpec` to `runner()` so that Hoist can identify auto-refreshes. Hoist does not track
+them, and does not show an alert if one fails. See the hoist-react
+[Runner chain documentation](https://github.com/xh/hoist-react/blob/develop/docs/telemetry.md#the-runner-chain).
+
 `XH.track()` can also be called client-side for events that are not tied to a promise:
 
 ```typescript
 XH.track({message: 'User exported data', category: 'Export'});
 ```
 
-Client-side errors are automatically captured and sent as track entries with
-`category: 'Client Error'`. The `data` payload includes the error message, stack trace, and
-component information.
+When client code passes an error to `XH.handleException()`, Hoist sends it as a track entry with
+`category: 'Client Error'`. By default, Hoist does not send routine errors or errors from an
+auto-refresh. The `data` payload includes the error name, message, and stack trace, and whether the
+user saw an alert.
 
 User feedback submitted through the built-in feedback dialog is sent as a track entry with
 `category: 'Feedback'` and routed to email via `FeedbackEmailService`.
@@ -407,14 +418,16 @@ operations instead.
 ### Not handling async contexts
 
 When tracking from timers or background threads (outside a request context), the current user is
-not available. Pass `username` explicitly:
+not available. `TrackLog` requires a `username`, so without one the entry fails to save. Hoist logs
+the error, but does not persist the entry or publish it to `xhTrackReceived`. Pass `username`
+explicitly:
 
 ```groovy
 // ✅ Do: Provide username in async context
 trackService.track(msg: 'Scheduled refresh completed', username: 'system')
 
 // ❌ Don't: Rely on request context in a timer
-trackService.track(msg: 'Scheduled refresh completed')  // username will be null
+trackService.track(msg: 'Scheduled refresh completed')  // no username - entry is not saved
 ```
 
 ### Ignoring rate limiting

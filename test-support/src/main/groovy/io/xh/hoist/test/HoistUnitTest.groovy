@@ -10,6 +10,7 @@ package io.xh.hoist.test
 import grails.util.GrailsNameUtils
 import groovy.transform.CompileDynamic
 import groovy.transform.CompileStatic
+import io.xh.hoist.security.StatelessRouting
 import io.xh.hoist.environment.EnvironmentService
 import io.xh.hoist.exception.ExceptionHandler
 import io.xh.hoist.test.fakes.*
@@ -179,6 +180,7 @@ trait HoistUnitTest extends GrailsUnitTest {
         // Stand in for HoistCoreGrailsPlugin, which installs these in a running app.
         Utils.setGrailsApplication(grailsApplication)
         Utils.setAppContext(applicationContext)
+        StatelessRouting.init(grailsApplication, applicationContext)
 
         Map<String, Class> missing = FRAMEWORK_BEANS.findAll { name, clazz -> !applicationContext.containsBean(name) }
         if (missing) defineAutowiredBeans(missing)
