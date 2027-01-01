@@ -13,6 +13,12 @@ import grails.web.databinding.DataBinder
 import io.xh.hoist.BaseService
 import io.xh.hoist.track.TrackService
 
+/**
+ * Applies preference definitions from another environment to this one, for the Admin Console's
+ * "Compare Environments" tool. Creates, updates or deletes each definition to match.
+ *
+ * @internal - not intended for direct use by applications.
+ */
 @GrailsCompileStatic
 class PrefDiffService extends BaseService implements DataBinder {
 
@@ -23,7 +29,7 @@ class PrefDiffService extends BaseService implements DataBinder {
         List<Map> auditEntries = []
 
         records.each {rec ->
-            Preference pref = Preference.findByName(rec.name as String)
+            Preference pref = Preference.findByName(rec.name)
             Map vals = rec.remoteValue as Map
             String source = rec.source
 
@@ -32,7 +38,6 @@ class PrefDiffService extends BaseService implements DataBinder {
                 pref = new Preference(vals)
                 pref.lastUpdatedBy = authUsername
                 pref.save(flush:true)
-                logInfo("Pref '${pref.name}' created")
                 auditEntries << auditEntry('created', pref, source)
                 return
             }
@@ -42,16 +47,13 @@ class PrefDiffService extends BaseService implements DataBinder {
                 bindData(pref, vals)
                 pref.lastUpdatedBy = authUsername
                 pref.save(flush:true)
-                logInfo("Pref '${pref.name}' updated")
                 auditEntries << auditEntry('updated', pref, source)
                 return
             }
 
             // delete local pref if applying null remote value
             if (!vals) {
-                def name = pref.name
                 pref.delete(flush:true)
-                logInfo("Pref '${name}' deleted")
                 auditEntries << auditEntry('deleted', pref, source)
                 return
             }
@@ -65,7 +67,8 @@ class PrefDiffService extends BaseService implements DataBinder {
     //------------------------
     private Map auditEntry(String change, Preference pref, String source) {
         String link = change == 'deleted' ? 'to match' : 'from',
-               msg = "${change.capitalize()} preference '${pref.name}' $link ${source ?: 'another environment'}"
+            env = source ?: 'another environment',
+            msg = "${change.capitalize()} preference '${pref.name}' $link $env"
         return [
             msg: msg,
             category: 'Audit',

@@ -47,7 +47,7 @@ class PrefDiffServiceSpec extends Specification implements ServiceUnitTest<PrefD
         ]
     }
 
-    def 'records the source of each preference in the audit entry'() {
+    def 'records the source of each preference in its audit entry'() {
         when:
         service.applyRemoteValues([
             [name: 'pageSize', source: 'UAT',

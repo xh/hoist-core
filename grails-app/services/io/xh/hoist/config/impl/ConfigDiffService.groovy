@@ -15,7 +15,7 @@ import io.xh.hoist.config.AppConfig
 import io.xh.hoist.track.TrackService
 
 /**
- * Internal support service backing the Admin Console's config diff/import workflow — applies
+ * Internal support service backing the Admin Console's config diff/import workflow - applies
  * a batch of remote `AppConfig` values onto the local database (creating, updating, or
  * deleting rows to match the supplied snapshot).
  *
@@ -31,7 +31,7 @@ class ConfigDiffService extends BaseService implements DataBinder {
         List<Map> auditEntries = []
 
         records.each {rec ->
-            AppConfig config = AppConfig.findByName(rec.name as String)
+            AppConfig config = AppConfig.findByName(rec.name)
             Map vals = rec.remoteValue as Map
             String source = rec.source
 
@@ -40,7 +40,6 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 config = new AppConfig(vals)
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
-                logInfo("Config '${config.name}' created")
                 auditEntries << auditEntry('created', config, source)
                 return
             }
@@ -50,16 +49,13 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 bindData(config, vals)
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
-                logInfo("Config '${config.name}' updated")
                 auditEntries << auditEntry('updated', config, source)
                 return
             }
 
             // delete local config if applying null remote value
             if (!vals) {
-                def name = config.name
                 config.delete(flush:true)
-                logInfo("Config '${name}' deleted")
                 auditEntries << auditEntry('deleted', config, source)
                 return
             }
@@ -73,7 +69,8 @@ class ConfigDiffService extends BaseService implements DataBinder {
     //------------------------
     private Map auditEntry(String change, AppConfig config, String source) {
         String link = change == 'deleted' ? 'to match' : 'from',
-               msg = "${change.capitalize()} config '${config.name}' $link ${source ?: 'another environment'}"
+            env = source ?: 'another environment',
+            msg = "${change.capitalize()} config '${config.name}' $link $env"
         return [
             msg: msg,
             category: 'Audit',

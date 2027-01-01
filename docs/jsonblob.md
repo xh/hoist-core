@@ -136,9 +136,9 @@ that succeeds records one `Audit` activity entry for each blob created, updated 
 environment that receives the changes holds the entries. Each entry gives the type, owner and name
 of the blob, and the environment it was copied from.
 
-The tool does not send the `token` of a blob. A create then gets a new token, and an update keeps
-the token of its target. The tool stores its state in the `xhDifferConfig` config. See
-[ConfigDiffService](./configuration.md#configdiffservice).
+From hoist-react v94, the tool does not send the `token` of a blob. A create then gets a new token,
+and an update keeps the token of its target. The tool stores its state in the `xhDifferConfig`
+config. See [ConfigDiffService](./configuration.md#configdiffservice).
 
 ## Access Control
 

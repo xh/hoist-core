@@ -77,6 +77,7 @@ class ConfigDiffServiceSpec extends Specification implements ServiceUnitTest<Con
 
         then:
         thrown(ValidationException)
+        testTrackService.lastTracked == null
     }
 
     private AppConfig config(String name, String valueType, String value) {

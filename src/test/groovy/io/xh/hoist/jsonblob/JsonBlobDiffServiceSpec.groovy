@@ -89,14 +89,28 @@ class JsonBlobDiffServiceSpec extends Specification implements ServiceUnitTest<J
         when:
         service.applyRemoteValues([
             [type: 'grid', owner: 'bob', name: 'layout', archivedDate: 0,
-             // `archived` is derived, so it has no property to bind to. The Admin Console sends it.
-             remoteValue: [type: 'grid', owner: 'bob', name: 'layout', value: '{}', archived: false, archivedDate: 0]],
+             remoteValue: [type: 'grid', owner: 'bob', name: 'layout', value: '{}']],
             [type: 'grid', owner: 'alice', name: 'layout', archivedDate: 0, remoteValue: null]
         ])
 
         then:
         JsonBlob.findByOwner('bob').lastUpdatedBy == 'admin'
         !JsonBlob.findByOwner('alice')
+    }
+
+    def 'ignores the derived archived key that the Admin Console sends'() {
+        when:
+        // `archived` is derived from `archivedDate`, so a blob has no property to bind it to.
+        service.applyRemoteValues([
+            [type: 'grid', owner: 'bob', name: 'layout', archivedDate: 0,
+             remoteValue: [
+                 type: 'grid', owner: 'bob', name: 'layout', value: '{}',
+                 archived: false, archivedDate: 0
+             ]]
+        ])
+
+        then:
+        JsonBlob.findByOwner('bob').value == '{}'
     }
 
     def 'gives a created blob its own token when the values carry none'() {
@@ -137,6 +151,7 @@ class JsonBlobDiffServiceSpec extends Specification implements ServiceUnitTest<J
 
         then:
         thrown(ValidationException)
+        testTrackService.lastTracked == null
     }
 
     private JsonBlob blob(String name, String owner, String value) {
