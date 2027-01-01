@@ -24,11 +24,15 @@ The `xhReleaseVersion` property in `gradle.properties` sets the version for all 
 - After a release, bump `xhReleaseVersion` on `develop` to the next `-SNAPSHOT` so subsequent
   snapshots publish under the new line.
 
-- Before any release, run `bin/changelog release <version>`. It assembles the fragments in
+- For any release, run `bin/changelog release <version>`. It assembles the fragments in
   `changelog.d/` into a new `## <version> - <date>` block in `CHANGELOG.md` and deletes them.
-  Review and curate the block, then commit it. See
+- Then run the `/xh:curate-changelog` skill in Claude Code. It edits the new block into a short,
+  ordered entry. Add the release-level content, such as the upgrade difficulty and the
+  upgrade-notes sentence. Review the block, then commit it. See
   [Changelog Entry Format](./changelog-format.md#where-entries-go). Deploy Release fails if
   `CHANGELOG.md` lacks the version or fragments are left over.
+- To start curation early, you can use the same skill to merge the fragments into
+  `changelog.d/00-curated.md` ahead of the release. This is optional.
 - A hotfix branch cut from v45.0.0 or an earlier tag has no `changelog.d/`. Edit `CHANGELOG.md`
   there directly, as before.
 
@@ -96,8 +100,8 @@ Release runs are serialized and never cancelled by one another.
 ## Performing a Release
 
 1. Confirm CI is green on `develop`.
-2. Run `bin/changelog release <version>` on `develop`. Curate the new block in `CHANGELOG.md` and
-   commit it.
+2. Run `bin/changelog release <version>` on `develop`. Curate the new block in `CHANGELOG.md` with
+   the `/xh:curate-changelog` skill, then commit it.
 3. Merge `develop` into `master`.
 4. In GitHub, open **Actions → Deploy Release → Run workflow**. Select `master`, enter the
    version, and leave `is-hotfix` unchecked.

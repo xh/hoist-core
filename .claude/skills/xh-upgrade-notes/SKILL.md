@@ -242,8 +242,9 @@ notes and/or the changelog fragments. LOW priority items are at your discretion.
 1. **Assemble the release** once the user confirms the release date. Run
    `bin/changelog release {NN}.0.0 --date YYYY-MM-DD`. It writes the `## {NN}.0.0 - YYYY-MM-DD`
    block into `CHANGELOG.md`, deletes the fragments, and rolls the snapshot heading forward to the
-   next major. Then curate the block: add the difficulty rating and the upgrade-notes sentence to
-   the Breaking Changes section, and order the bullets. Set the same date in:
+   next major. Then curate the block with the `/xh:curate-changelog` skill from the `xh` plugin,
+   and add the difficulty rating and the upgrade-notes sentence to the Breaking Changes section,
+   and order the bullets. Set the same date in:
    - Upgrade notes banner (`**Released:** YYYY-MM-DD`)
    - `docs/README.md` upgrade notes table (if date is shown there)
    Until the date is confirmed, leave the fragments in place.
