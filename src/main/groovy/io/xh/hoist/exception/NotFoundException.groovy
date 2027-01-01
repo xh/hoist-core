@@ -1,9 +1,3 @@
-/*
- * This file belongs to Hoist, an application development toolkit
- * developed by Extremely Heavy Industries (www.xh.io | info@xh.io)
- *
- * Copyright © 2026 Extremely Heavy Industries Inc.
- */
 package io.xh.hoist.exception
 
 import static org.apache.hc.core5.http.HttpStatus.SC_NOT_FOUND

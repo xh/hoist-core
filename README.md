@@ -162,7 +162,8 @@ software projects. Note, however, that we cannot at this time commit to any part
 contribution model outside of our consulting work. If you are interested in Hoist and think it might
 be helpful for a project, please do not hesitate to [contact us](https://xh.io)!
 
-------------------------------------------
+---
 
-☎️ info@xh.io | <https://xh.io>
-Copyright © 2026 Extremely Heavy Industries Inc.
+info@xh.io | <https://xh.io>
+
+Copyright Extremely Heavy Industries, Inc.

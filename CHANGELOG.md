@@ -3286,8 +3286,3 @@ exposing them to the application as a map.
 * Fixed NPE breaking FeedbackService emailing. 8f07caf677dc0ed3a5ae6c8dd99dc59e2ffd8508
 * Made LogLevel adjustments synchronous, so they reflect immediately in Admin console UI.
   dc387e885bea14b0443d5e984ccd74238fa6e7b7
-
-------------------------------------------
-
-☎️ info@xh.io | <https://xh.io>
-Copyright © 2026 Extremely Heavy Industries Inc.
