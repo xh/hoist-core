@@ -48,12 +48,12 @@ class ConfigDiffServiceSpec extends Specification implements ServiceUnitTest<Con
 
         and:
         testTrackService.tracked == [
-            [msg: "Created config 'added' from UAT", category: 'Audit',
-             data: [change: 'created', name: 'added', source: 'UAT']],
-            [msg: "Updated config 'changed' from Production", category: 'Audit',
-             data: [change: 'updated', name: 'changed', source: 'Production']],
-            [msg: "Deleted config 'retired' to match another environment", category: 'Audit',
-             data: [change: 'deleted', name: 'retired', source: null]]
+            [msg: 'Created config via environment sync', category: 'Audit', logData: true,
+             data: [name: 'added', source: 'UAT']],
+            [msg: 'Updated config via environment sync', category: 'Audit', logData: true,
+             data: [name: 'changed', source: 'Production']],
+            [msg: 'Deleted config via environment sync', category: 'Audit', logData: true,
+             data: [name: 'retired', source: null]]
         ]
     }
 

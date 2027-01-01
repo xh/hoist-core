@@ -42,8 +42,8 @@ class PrefDiffServiceSpec extends Specification implements ServiceUnitTest<PrefD
 
         and:
         testTrackService.tracked == [
-            [msg: "Updated preference 'pageSize' from another environment", category: 'Audit',
-             data: [change: 'updated', name: 'pageSize', source: null]]
+            [msg: 'Updated preference via environment sync', category: 'Audit', logData: true,
+             data: [name: 'pageSize', source: null]]
         ]
     }
 
@@ -58,10 +58,10 @@ class PrefDiffServiceSpec extends Specification implements ServiceUnitTest<PrefD
 
         then:
         testTrackService.tracked == [
-            [msg: "Updated preference 'pageSize' from UAT", category: 'Audit',
-             data: [change: 'updated', name: 'pageSize', source: 'UAT']],
-            [msg: "Created preference 'theme' from Production", category: 'Audit',
-             data: [change: 'created', name: 'theme', source: 'Production']]
+            [msg: 'Updated preference via environment sync', category: 'Audit', logData: true,
+             data: [name: 'pageSize', source: 'UAT']],
+            [msg: 'Created preference via environment sync', category: 'Audit', logData: true,
+             data: [name: 'theme', source: 'Production']]
         ]
     }
 

@@ -47,7 +47,7 @@ class JsonBlobDiffServiceSpec extends Specification implements ServiceUnitTest<J
 
         and:
         testTrackService.tracked*.data ==
-            [[change: 'updated', type: 'grid', owner: null, name: 'layout', source: null]]
+            [[type: 'grid', owner: null, name: 'layout', source: null]]
     }
 
     def 'records the type, owner, name and source of each blob in its audit entry'() {
@@ -61,10 +61,10 @@ class JsonBlobDiffServiceSpec extends Specification implements ServiceUnitTest<J
 
         then:
         testTrackService.tracked == [
-            [msg: "Updated JSON blob 'layout' from UAT", category: 'Audit',
-             data: [change: 'updated', type: 'grid', owner: null, name: 'layout', source: 'UAT']],
-            [msg: "Deleted JSON blob 'layout' to match Production", category: 'Audit',
-             data: [change: 'deleted', type: 'grid', owner: 'alice', name: 'layout', source: 'Production']]
+            [msg: 'Updated JSON blob via environment sync', category: 'Audit', logData: true,
+             data: [type: 'grid', owner: null, name: 'layout', source: 'UAT']],
+            [msg: 'Deleted JSON blob via environment sync', category: 'Audit', logData: true,
+             data: [type: 'grid', owner: 'alice', name: 'layout', source: 'Production']]
         ]
     }
 

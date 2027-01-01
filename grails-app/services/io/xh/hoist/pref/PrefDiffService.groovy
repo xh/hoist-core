@@ -33,12 +33,15 @@ class PrefDiffService extends BaseService implements DataBinder {
             Map vals = rec.remoteValue as Map
             String source = rec.source
 
+            // Log before the write, so the last line names the record if a sync fails.
+            logDebug('Applying preference', [name: rec.name, source: source])
+
             // create new pref based on remote values
             if (!pref) {
                 pref = new Preference(vals)
                 pref.lastUpdatedBy = authUsername
                 pref.save(flush:true)
-                auditEntries << auditEntry('created', pref, source)
+                auditEntries << auditEntry('Created', pref, source)
                 return
             }
 
@@ -47,14 +50,14 @@ class PrefDiffService extends BaseService implements DataBinder {
                 bindData(pref, vals)
                 pref.lastUpdatedBy = authUsername
                 pref.save(flush:true)
-                auditEntries << auditEntry('updated', pref, source)
+                auditEntries << auditEntry('Updated', pref, source)
                 return
             }
 
             // delete local pref if applying null remote value
             if (!vals) {
                 pref.delete(flush:true)
-                auditEntries << auditEntry('deleted', pref, source)
+                auditEntries << auditEntry('Deleted', pref, source)
                 return
             }
         }
@@ -66,13 +69,11 @@ class PrefDiffService extends BaseService implements DataBinder {
     // Implementation
     //------------------------
     private Map auditEntry(String change, Preference pref, String source) {
-        String link = change == 'deleted' ? 'to match' : 'from',
-            env = source ?: 'another environment',
-            msg = "${change.capitalize()} preference '${pref.name}' $link $env"
         return [
-            msg: msg,
+            msg: "$change preference via environment sync",
             category: 'Audit',
-            data: [change: change, name: pref.name, source: source]
+            logData: true,
+            data: [name: pref.name, source: source]
         ]
     }
 }

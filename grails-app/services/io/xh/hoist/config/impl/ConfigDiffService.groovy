@@ -35,12 +35,15 @@ class ConfigDiffService extends BaseService implements DataBinder {
             Map vals = rec.remoteValue as Map
             String source = rec.source
 
+            // Log before the write, so the last line names the record if a sync fails.
+            logDebug('Applying config', [name: rec.name, source: source])
+
             // create new config based on remote values
             if (!config) {
                 config = new AppConfig(vals)
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
-                auditEntries << auditEntry('created', config, source)
+                auditEntries << auditEntry('Created', config, source)
                 return
             }
 
@@ -49,14 +52,14 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 bindData(config, vals)
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
-                auditEntries << auditEntry('updated', config, source)
+                auditEntries << auditEntry('Updated', config, source)
                 return
             }
 
             // delete local config if applying null remote value
             if (!vals) {
                 config.delete(flush:true)
-                auditEntries << auditEntry('deleted', config, source)
+                auditEntries << auditEntry('Deleted', config, source)
                 return
             }
         }
@@ -68,13 +71,11 @@ class ConfigDiffService extends BaseService implements DataBinder {
     // Implementation
     //------------------------
     private Map auditEntry(String change, AppConfig config, String source) {
-        String link = change == 'deleted' ? 'to match' : 'from',
-            env = source ?: 'another environment',
-            msg = "${change.capitalize()} config '${config.name}' $link $env"
         return [
-            msg: msg,
+            msg: "$change config via environment sync",
             category: 'Audit',
-            data: [change: change, name: config.name, source: source]
+            logData: true,
+            data: [name: config.name, source: source]
         ]
     }
 }

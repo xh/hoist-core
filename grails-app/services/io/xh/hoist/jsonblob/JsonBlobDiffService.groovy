@@ -34,12 +34,15 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
             Map vals = rec.remoteValue as Map
             String source = rec.source
 
+            // Log before the write, so the last line names the record if a sync fails.
+            logDebug('Applying JSON blob', [type: rec.type, owner: rec.owner, name: rec.name, source: source])
+
             // create new blob based on remote values
             if (!blob) {
                 blob = new JsonBlob(vals)
                 blob.lastUpdatedBy = authUsername
                 blob.save(flush:true)
-                auditEntries << auditEntry('created', blob, source)
+                auditEntries << auditEntry('Created', blob, source)
                 return
             }
 
@@ -48,14 +51,14 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
                 bindData(blob, vals)
                 blob.lastUpdatedBy = authUsername
                 blob.save(flush:true)
-                auditEntries << auditEntry('updated', blob, source)
+                auditEntries << auditEntry('Updated', blob, source)
                 return
             }
 
             // delete local blob if applying null remote value
             if (!vals) {
                 blob.delete(flush:true)
-                auditEntries << auditEntry('deleted', blob, source)
+                auditEntries << auditEntry('Deleted', blob, source)
                 return
             }
         }
@@ -68,15 +71,11 @@ class JsonBlobDiffService extends BaseService implements DataBinder {
     //------------------------
     // A blob name is unique only within its type and owner, so the data carries all three.
     private Map auditEntry(String change, JsonBlob blob, String source) {
-        String link = change == 'deleted' ? 'to match' : 'from',
-            env = source ?: 'another environment',
-            msg = "${change.capitalize()} JSON blob '${blob.name}' $link $env"
         return [
-            msg: msg,
+            msg: "$change JSON blob via environment sync",
             category: 'Audit',
-            data: [
-                change: change, type: blob.type, owner: blob.owner, name: blob.name, source: source
-            ]
+            logData: true,
+            data: [type: blob.type, owner: blob.owner, name: blob.name, source: source]
         ]
     }
 }
