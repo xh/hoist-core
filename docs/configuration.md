@@ -519,8 +519,8 @@ object form requires hoist-react v94 or later:
 ]
 ```
 
-An app that limits its allowed origins, with `grails.cors.allowedOrigins` or
-`grails.cors.allowedOriginPatterns`, must allow the origins of its other environments.
+The CORS settings of each environment must allow requests from the environments that admins compare
+it from.
 
 The differ stores its own state in the `xhDifferConfig` config. Its `envSpecific` key lists the
 records whose values are meant to differ in each environment, such as a host name. The differ
