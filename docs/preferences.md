@@ -210,9 +210,18 @@ class BootStrap {
 
 ### PrefDiffService
 
-An internal Hoist service backing the Admin Console's cross-environment diff tool. Synchronizes
-preference *definitions* (not user values) by creating, updating, or deleting local preference
-definitions to match a remote environment. Not intended for direct use by application code.
+An internal Hoist service backing the Admin Console's "Compare Environments" tool for preferences.
+Synchronizes preference *definitions* (not user values) by creating, updating, or deleting local
+preference definitions to match a remote environment. Not intended for direct use by application
+code.
+
+A sync is one transaction. If a preference fails validation, the sync fails and changes nothing. A
+sync that succeeds records one `Audit` activity entry for each preference created, updated or
+deleted. The environment that receives the changes holds the entries. Each entry names the
+preference and the environment it was copied from.
+
+The tool stores its state in the `xhDifferConfig` config. See
+[ConfigDiffService](./configuration.md#configdiffservice).
 
 ### PreferenceAdminController
 

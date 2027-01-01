@@ -32,7 +32,7 @@ expose it are safe to call from any client. Writing global blobs requires a role
 | `XhViewController` | `grails-app/controllers/io/xh/hoist/impl/` | Client-facing `xhView/*` endpoints for ViewManager |
 | `JsonBlobDiffService` | `grails-app/services/io/xh/hoist/jsonblob/` | Cross-environment blob synchronization |
 | `JsonBlobAdminController` | `grails-app/controllers/io/xh/hoist/admin/` | Admin Console CRUD endpoints |
-| `JsonBlobDiffAdminController` | `grails-app/controllers/io/xh/hoist/admin/` | Admin Console diff tool endpoints |
+| `JsonBlobDiffAdminController` | `grails-app/controllers/io/xh/hoist/admin/` | Admin Console "Compare Environments" endpoints |
 
 ## Key Classes
 
@@ -126,10 +126,19 @@ summarizing any failures.
 
 ### JsonBlobDiffService
 
-Backs the Admin Console's JsonBlob diff tool. The tool compares blobs across environments and
-applies selected remote values locally, for example to promote global views from staging to
-production. It writes to the domain directly, bypassing `JsonBlobService` access checks - its
-endpoint requires `HOIST_ADMIN`.
+Backs the Admin Console's "Compare Environments" tool for JSON blobs. The tool compares blobs
+across environments and applies selected remote values locally, for example to promote global views
+from staging to production. It writes to the domain directly, bypassing `JsonBlobService` access
+checks - its endpoint requires `HOIST_ADMIN`.
+
+A sync is one transaction. If a blob fails validation, the sync fails and changes nothing. A sync
+that succeeds records one `Audit` activity entry for each blob created, updated or deleted. The
+environment that receives the changes holds the entries. Each entry gives the type, owner and name
+of the blob, and the environment it was copied from.
+
+From hoist-react v94, the tool does not send the `token` of a blob. A create then gets a new token,
+and an update keeps the token of its target. The tool stores its state in the `xhDifferConfig`
+config. See [ConfigDiffService](./configuration.md#configdiffservice).
 
 ## Access Control
 
@@ -159,7 +168,8 @@ Checks use the apparent user - an admin impersonating another user has that user
 
 Framework services that store their own blobs pass their service name as both `owner` and
 `username` (e.g. `'xhAlertBannerService'`), so they always pass the owner check. The Admin Console
-blob editor and diff tool write to the domain directly and are gated by `HOIST_ADMIN`.
+blob editor and "Compare Environments" tool write to the domain directly and are gated by
+`HOIST_ADMIN`.
 
 ## Configuration
 

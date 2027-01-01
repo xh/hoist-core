@@ -7,32 +7,43 @@
 
 package io.xh.hoist.config.impl
 
+import grails.compiler.GrailsCompileStatic
 import grails.gorm.transactions.Transactional
 import grails.web.databinding.DataBinder
 import io.xh.hoist.BaseService
 import io.xh.hoist.config.AppConfig
+import io.xh.hoist.track.TrackService
 
 /**
- * Internal support service backing the Admin Console's config diff/import workflow — applies
+ * Internal support service backing the Admin Console's config diff/import workflow - applies
  * a batch of remote `AppConfig` values onto the local database (creating, updating, or
  * deleting rows to match the supplied snapshot).
  *
  * @internal - not intended for direct use by applications.
  */
+@GrailsCompileStatic
 class ConfigDiffService extends BaseService implements DataBinder {
 
+    TrackService trackService
+
     @Transactional
-    void applyRemoteValues(List records) {
+    void applyRemoteValues(List<Map> records) {
+        List<Map> auditEntries = []
+
         records.each {rec ->
-            def config = AppConfig.findByName(rec.name),
-                vals = rec.remoteValue
+            AppConfig config = AppConfig.findByName(rec.name)
+            Map vals = rec.remoteValue as Map
+            String source = rec.source
+
+            // Log before the write, so the last line names the record if a sync fails.
+            logDebug('Applying config', [name: rec.name, source: source])
 
             // create new config based on remote values
             if (!config) {
                 config = new AppConfig(vals)
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
-                logInfo("Config '${config.name}' created")
+                auditEntries << auditEntry('Created', config, source)
                 return
             }
 
@@ -41,17 +52,30 @@ class ConfigDiffService extends BaseService implements DataBinder {
                 bindData(config, vals)
                 config.lastUpdatedBy = authUsername
                 config.save(flush: true, failOnError: true)
-                logInfo("Config '${config.name}' updated")
+                auditEntries << auditEntry('Updated', config, source)
                 return
             }
 
             // delete local config if applying null remote value
             if (!vals) {
-                def name = config.name
                 config.delete(flush:true)
-                logInfo("Config '${name}' deleted")
+                auditEntries << auditEntry('Deleted', config, source)
                 return
             }
         }
+
+        trackService.trackAll(auditEntries)
+    }
+
+    //------------------------
+    // Implementation
+    //------------------------
+    private Map auditEntry(String change, AppConfig config, String source) {
+        return [
+            msg: "$change config via environment sync",
+            category: 'Audit',
+            logData: true,
+            data: [name: config.name, source: source]
+        ]
     }
 }
